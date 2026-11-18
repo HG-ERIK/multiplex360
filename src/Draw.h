@@ -12,6 +12,9 @@ namespace Draw
     // Texture stretched over the rectangle, multiplied by tint (ARGB; 0xFFFFFFFF = as is).
     void Image( IDirect3DTexture9* tex, float x0, float y0, float x1, float y1, DWORD tint = 0xFFFFFFFF );
 
+    // A texture from w*h ARGB pixels (row by row), for small icons drawn in code. NULL on failure.
+    IDirect3DTexture9* Texture( int w, int h, const DWORD* argb );
+
     // Outline of the given thickness inside the rectangle.
     void Frame( float x0, float y0, float x1, float y1, float thickness, DWORD color );
 }

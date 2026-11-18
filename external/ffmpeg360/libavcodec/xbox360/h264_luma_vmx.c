@@ -338,8 +338,14 @@ static void h264_h_loop_filter_luma_altivec(uint8_t *pix, int stride, int alpha,
 void ff_biweight_h264_pixels16x16_vmx(uint8_t *dst, uint8_t *src, int stride, int log2_denom, int weightd, int weights, int offset);
 void ff_biweight_h264_pixels8x8_vmx(uint8_t *dst, uint8_t *src, int stride, int log2_denom, int weightd, int weights, int offset);
 
+/* Test switch (own-decoder experiments): 1 = keep FFmpeg's C deblocking. The VMX version below has no
+   self-test and does not match the C filter on every edge (found 2026-11-13). */
+int ff_xb_luma_deblock_vmx_off = 0;
+
 void ff_h264dsp_init_luma_vmx(H264DSPContext *c)
 {
+	if (ff_xb_luma_deblock_vmx_off)
+		return;
 	//c->biweight_h264_pixels_tab[0] = ff_biweight_h264_pixels16x16_vmx;
 	//c->biweight_h264_pixels_tab[3] = ff_biweight_h264_pixels8x8_vmx;
 	c->h264_v_loop_filter_luma= h264_v_loop_filter_luma_altivec;

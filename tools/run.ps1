@@ -26,7 +26,7 @@ $xedk = [Environment]::GetEnvironmentVariable('XEDK', 'Machine')
 $bin = "$xedk\bin\win32"
 $remote = 'hdd:\PlexClient'
 $out = "$root\build\$Configuration"
-$console = (Get-ItemProperty 'HKCU:\Software\Microsoft\XenonSDK').XboxName
+$console = if ($env:XBCONSOLE) { $env:XBCONSOLE } else { (Get-ItemProperty 'HKCU:\Software\Microsoft\XenonSDK').XboxName }   # XBCONSOLE=<ip>: another console
 
 # xbcp.exe can't upload to this RGH console (it exits 1 silently), but xbdm's
 # DmSendFile works, so uploads go through it directly.

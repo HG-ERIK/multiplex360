@@ -17,7 +17,9 @@ public static class XbdmPush {
     [DllImport(@"$bin\xbdm.dll", CharSet = CharSet.Ansi)] public static extern int DmSendFile(string local, string remote);
 }
 "@
-[void][XbdmPush]::DmSetXboxName((Get-ItemProperty 'HKCU:\Software\Microsoft\XenonSDK').XboxName)
+# XBCONSOLE=ip in the environment picks another console than the Xbox Neighborhood default.
+$target = if ($env:XBCONSOLE) { $env:XBCONSOLE } else { (Get-ItemProperty 'HKCU:\Software\Microsoft\XenonSDK').XboxName }
+[void][XbdmPush]::DmSetXboxName($target)
 $hr = [XbdmPush]::DmSendFile((Resolve-Path $Local).Path, $Remote)
 if ($hr -lt 0) { throw ("Upload {0} failed: 0x{1:X8}" -f $Remote, $hr) }
 Write-Host "Uploaded $Remote"

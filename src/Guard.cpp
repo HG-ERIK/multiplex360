@@ -21,6 +21,7 @@ namespace
         __try
         {
             Log::Write( "GUARD: %s - leaving to the dashboard", why );
+            Log::Flush();
         }
         __except( EXCEPTION_EXECUTE_HANDLER )
         {
@@ -77,10 +78,19 @@ extern "C" void Guard_Beat( void )
 
 extern "C" int Guard_Filter( unsigned long code, EXCEPTION_POINTERS* info, const char* where )
 {
-    char why[128];
+    char why[320];
     void* address = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress : NULL;
-    sprintf_s( why, "crash 0x%08lX at %p on %s thread %lu", code, address, where,
-               GetCurrentThreadId() );
+    int n = sprintf_s( why, "crash 0x%08lX at %p on %s thread %lu", code, address, where,
+                       GetCurrentThreadId() );
+    // Registers, so a crash inside code we have no source for (system modules) can be traced.
+    if( n > 0 && info && info->ContextRecord )
+    {
+        const CONTEXT* c = info->ContextRecord;
+        DWORD bad = info->ExceptionRecord && info->ExceptionRecord->NumberParameters >= 2 ?
+                    (DWORD)info->ExceptionRecord->ExceptionInformation[1] : 0;
+        sprintf_s( why + n, sizeof( why ) - n, " (data %08lX lr %08lX r3 %08lX r4 %08lX r29 %08lX r30 %08lX r31 %08lX)",
+                   bad, (DWORD)c->Lr, (DWORD)c->Gpr3, (DWORD)c->Gpr4, (DWORD)c->Gpr29, (DWORD)c->Gpr30, (DWORD)c->Gpr31 );
+    }
     Leave( why );
     return EXCEPTION_EXECUTE_HANDLER;
 }

@@ -1222,8 +1222,8 @@ void avcodec_register_all(void)
 	#endif
 
     /* PCM codecs */
-	#if CONFIG_PCM_ALAW_ENCODER
-	 REGISTER_ENCDEC (PCM_ALAW, pcm_alaw);
+	#if CONFIG_PCM_ALAW_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_ALAW, pcm_alaw);
 	#endif
 	    
 	#if CONFIG_PCM_BLURAY_DECODER
@@ -1234,88 +1234,88 @@ void avcodec_register_all(void)
 	 REGISTER_DECODER (PCM_DVD, pcm_dvd);
 	#endif
 	    
-	#if CONFIG_PCM_F32BE_ENCODER
-	 REGISTER_ENCDEC (PCM_F32BE, pcm_f32be);
+	#if CONFIG_PCM_F32BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_F32BE, pcm_f32be);
 	#endif
 	    
-	#if CONFIG_PCM_F32LE_ENCODER
-	 REGISTER_ENCDEC (PCM_F32LE, pcm_f32le);
+	#if CONFIG_PCM_F32LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_F32LE, pcm_f32le);
 	#endif
 	    
-	#if CONFIG_PCM_F64BE_ENCODER
-	 REGISTER_ENCDEC (PCM_F64BE, pcm_f64be);
+	#if CONFIG_PCM_F64BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_F64BE, pcm_f64be);
 	#endif
 	    
-	#if CONFIG_PCM_F64LE_ENCODER
-	 REGISTER_ENCDEC (PCM_F64LE, pcm_f64le);
+	#if CONFIG_PCM_F64LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_F64LE, pcm_f64le);
 	#endif
 	    
-	#if CONFIG_PCM_MULAW_ENCODER
-	 REGISTER_ENCDEC (PCM_MULAW, pcm_mulaw);
+	#if CONFIG_PCM_MULAW_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_MULAW, pcm_mulaw);
 	#endif
 	    
-	#if CONFIG_PCM_S8_ENCODER
-	 REGISTER_ENCDEC (PCM_S8, pcm_s8);
+	#if CONFIG_PCM_S8_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S8, pcm_s8);
 	#endif
 	    
-	#if CONFIG_PCM_S16BE_ENCODER
-	 REGISTER_ENCDEC (PCM_S16BE, pcm_s16be);
+	#if CONFIG_PCM_S16BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S16BE, pcm_s16be);
 	#endif
 	    
-	#if CONFIG_PCM_S16LE_ENCODER
-	 REGISTER_ENCDEC (PCM_S16LE, pcm_s16le);
+	#if CONFIG_PCM_S16LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S16LE, pcm_s16le);
 	#endif
 	    
 	#if CONFIG_PCM_S16LE_PLANAR_DECODER
 	 REGISTER_DECODER (PCM_S16LE_PLANAR, pcm_s16le_planar);
 	#endif
 	    
-	#if CONFIG_PCM_S24BE_ENCODER
-	 REGISTER_ENCDEC (PCM_S24BE, pcm_s24be);
+	#if CONFIG_PCM_S24BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S24BE, pcm_s24be);
 	#endif
 	    
-	#if CONFIG_PCM_S24DAUD_ENCODER
-	 REGISTER_ENCDEC (PCM_S24DAUD, pcm_s24daud);
+	#if CONFIG_PCM_S24DAUD_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S24DAUD, pcm_s24daud);
 	#endif
 	    
-	#if CONFIG_PCM_S24LE_ENCODER
-	 REGISTER_ENCDEC (PCM_S24LE, pcm_s24le);
+	#if CONFIG_PCM_S24LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S24LE, pcm_s24le);
 	#endif
 	    
-	#if CONFIG_PCM_S32BE_ENCODER
-	 REGISTER_ENCDEC (PCM_S32BE, pcm_s32be);
+	#if CONFIG_PCM_S32BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S32BE, pcm_s32be);
 	#endif
 	    
-	#if CONFIG_PCM_S32LE_ENCODER
-	 REGISTER_ENCDEC (PCM_S32LE, pcm_s32le);
+	#if CONFIG_PCM_S32LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_S32LE, pcm_s32le);
 	#endif
 	    
-	#if CONFIG_PCM_U8_ENCODER
-	 REGISTER_ENCDEC (PCM_U8, pcm_u8);
+	#if CONFIG_PCM_U8_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U8, pcm_u8);
 	#endif
 	    
-	#if CONFIG_PCM_U16BE_ENCODER
-	 REGISTER_ENCDEC (PCM_U16BE, pcm_u16be);
+	#if CONFIG_PCM_U16BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U16BE, pcm_u16be);
 	#endif
 	    
-	#if CONFIG_PCM_U16LE_ENCODER
-	 REGISTER_ENCDEC (PCM_U16LE, pcm_u16le);
+	#if CONFIG_PCM_U16LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U16LE, pcm_u16le);
 	#endif
 	    
-	#if CONFIG_PCM_U24BE_ENCODER
-	 REGISTER_ENCDEC (PCM_U24BE, pcm_u24be);
+	#if CONFIG_PCM_U24BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U24BE, pcm_u24be);
 	#endif
 	    
-	#if CONFIG_PCM_U24LE_ENCODER
-	 REGISTER_ENCDEC (PCM_U24LE, pcm_u24le);
+	#if CONFIG_PCM_U24LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U24LE, pcm_u24le);
 	#endif
 	    
-	#if CONFIG_PCM_U32BE_ENCODER
-	 REGISTER_ENCDEC (PCM_U32BE, pcm_u32be);
+	#if CONFIG_PCM_U32BE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U32BE, pcm_u32be);
 	#endif
 	    
-	#if CONFIG_PCM_U32LE_ENCODER
-	 REGISTER_ENCDEC (PCM_U32LE, pcm_u32le);
+	#if CONFIG_PCM_U32LE_DECODER /* was _ENCODER: no encoders built, so PCM was never registered (2026-11-14) */
+	 REGISTER_DECODER (PCM_U32LE, pcm_u32le);
 	#endif
 
 	#if CONFIG_PCM_ZORK_ENCODER

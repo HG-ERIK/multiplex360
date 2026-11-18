@@ -35,9 +35,17 @@ std::string PlexTv::ClientHeaders( const std::string& clientId )
            "X-Plex-Client-Identifier: " + clientId + "\r\n";
 }
 
-bool PlexTv::CreatePin( const std::string& clientId, Pin& pin, std::string& error )
+std::string PlexTv::AuthUrl( const std::string& clientId, const Pin& pin )
 {
-    Http::Response r = Http::Request( "POST", "https://plex.tv/api/v2/pins?strong=false",
+    // Parameters after "#?" (the Plex forum's "Authenticating with Plex" guide); no forwardUrl: we poll.
+    return "https://app.plex.tv/auth#?clientID=" + clientId + "&code=" + pin.code +
+           "&context%5Bdevice%5D%5Bproduct%5D=Multiplex%20360";
+}
+
+bool PlexTv::CreatePin( const std::string& clientId, Pin& pin, std::string& error, bool strong )
+{
+    Http::Response r = Http::Request( "POST", strong ? "https://plex.tv/api/v2/pins?strong=true"
+                                                     : "https://plex.tv/api/v2/pins?strong=false",
                                       ClientHeaders( clientId ) );
     if( r.status != 201 && r.status != 200 )
     {

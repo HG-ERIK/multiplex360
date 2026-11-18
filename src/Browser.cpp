@@ -1,12 +1,14 @@
 #include <xtl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <map>
 #include "App.h"
 #include "Browser.h"
 #include "Quality.h"
 #include "Draw.h"
 #include "Log.h"
+#include "Report.h"
 
 namespace
 {
@@ -35,7 +37,9 @@ namespace
     const char* const SETTINGS_PATH = "game:\\settings.ini";
 
     enum SettingRow { SET_ACCOUNT, SET_SWITCH, SET_SIGNOUT, SET_SERVER, SET_QUALITY, SET_DIRECT,
-                      SET_BRIGHTNESS, SET_STATS, SET_COUNT };
+                      SET_BRIGHTNESS, SET_STATS, SET_REPORT, SET_COUNT };
+
+    const char* const LOG_PATH = "game:\\plexlog.txt";
 
     std::wstring Widen( const std::string& s )
     {
@@ -69,6 +73,109 @@ namespace
         return out;
     }
 
+    // Rating icons drawn in code (32x32, 4x4 supersampled): 0 fresh tomato, 1 rotten splat, 2 popcorn bucket,
+    // 3 spilled bucket. Plain shapes in the Rotten Tomatoes colours, not their artwork.
+    DWORD IconTexel( int kind, float x, float y )
+    {
+        const DWORD RED = 0xFFFA320A, GREEN = 0xFF0AC855, LEAF = 0xFF00912D, WHITE = 0xFFF5F0E6, CORN = 0xFFFFD25A;
+        float dx, dy;
+        switch( kind )
+        {
+        case 0:
+            dx = x - 16; dy = y - 18;
+            if( dx * dx + dy * dy < 13 * 13 ) return RED;
+            dx = ( x - 16 ) / 7; dy = ( y - 5 ) / 3;
+            if( dx * dx + dy * dy < 1 ) return LEAF;
+            return 0;
+        case 1:
+            {
+                dx = x - 16; dy = y - 16;
+                if( dx * dx + dy * dy < 10 * 10 ) return GREEN;
+                for( int i = 0; i < 7; ++i )
+                {
+                    float a = i * 0.8976f, cx = 16 + 12 * cosf( a ), cy = 16 + 12 * sinf( a );
+                    dx = x - cx; dy = y - cy;
+                    if( dx * dx + dy * dy < 4 * 4 ) return GREEN;
+                }
+                return 0;
+            }
+        case 4: case 5: case 6: case 7:
+            {
+                // Controller button discs A, B, X, Y: the letter is drawn in the texture from line strokes, so it
+                // sits exactly in the middle (font glyphs came out off-centre, 2026-11-14). Letters span y 8..24.
+                dx = x - 16; dy = y - 16;
+                if( dx * dx + dy * dy >= 15 * 15 )
+                    return 0;
+                static const float A[] = { 16,8, 9.5f,24,   16,8, 22.5f,24,   12,19, 20,19 };
+                static const float B[] = { 11,8, 11,24,   11,8, 17.5f,8,   17.5f,8, 20.5f,10.5f,   20.5f,10.5f, 20.5f,13,
+                                           20.5f,13, 17.5f,15.8f,   11,15.8f, 18,15.8f,   18,15.8f, 21.5f,18.5f,
+                                           21.5f,18.5f, 21.5f,21.3f,   21.5f,21.3f, 18,24,   18,24, 11,24 };
+                static const float X[] = { 10,8, 22,24,   22,8, 10,24 };
+                static const float Y[] = { 10,8, 16,16,   22,8, 16,16,   16,16, 16,24 };
+                const float* seg = kind == 4 ? A : kind == 5 ? B : kind == 6 ? X : Y;
+                int n = kind == 4 ? 3 : kind == 5 ? 11 : kind == 6 ? 2 : 3;
+                for( int i = 0; i < n; ++i, seg += 4 )
+                {
+                    // distance from the point to the segment
+                    float ax = seg[0], ay = seg[1], bx = seg[2] - ax, by = seg[3] - ay;
+                    float t = ( ( x - ax ) * bx + ( y - ay ) * by ) / ( bx * bx + by * by );
+                    t = t < 0 ? 0 : t > 1 ? 1 : t;
+                    float ex = x - ( ax + t * bx ), ey = y - ( ay + t * by );
+                    if( ex * ex + ey * ey < 1.6f * 1.6f )
+                        return 0xFFFFFFFF;
+                }
+                // The Xbox 360 controller's colours.
+                return kind == 4 ? 0xFF5DB82F : kind == 5 ? 0xFFE0312B : kind == 6 ? 0xFF2F7BDF : 0xFFF2B814;
+            }
+        default:
+            {
+                bool spilled = kind == 3;
+                if( spilled )
+                {
+                    // the bucket on its side: swap the axes and spill to the right
+                    float t = x; x = y; y = 32 - t;
+                }
+                if( y >= 13 && y <= 30 )
+                {
+                    float half = 11 - ( y - 13 ) * 3.0f / 17.0f;   // 11 at the top, 8 at the bottom
+                    if( fabsf( x - 16 ) < half )
+                        return spilled ? GREEN : ( (int)( ( x - 16 + 12 ) / 4 ) % 2 ? WHITE : RED );
+                }
+                for( int i = 0; i < 3; ++i )
+                {
+                    dx = x - ( 9 + i * 7.0f ); dy = y - ( i == 1 ? 7.0f : 9.0f );
+                    if( dx * dx + dy * dy < 5 * 5 ) return spilled ? GREEN : CORN;
+                }
+                return 0;
+            }
+        }
+    }
+
+    IDirect3DTexture9* MakeIcon( int kind )
+    {
+        static DWORD px[32 * 32];
+        for( int y = 0; y < 32; ++y )
+            for( int x = 0; x < 32; ++x )
+            {
+                float a = 0, r = 0, g = 0, b = 0;
+                for( int sy = 0; sy < 4; ++sy )
+                    for( int sx = 0; sx < 4; ++sx )
+                    {
+                        DWORD c = IconTexel( kind, x + ( sx + 0.5f ) / 4, y + ( sy + 0.5f ) / 4 );
+                        if( c )
+                        {
+                            a += 1;
+                            r += ( c >> 16 ) & 255;
+                            g += ( c >> 8 ) & 255;
+                            b += c & 255;
+                        }
+                    }
+                px[y * 32 + x] = a ? ( (DWORD)( a * 255 / 16 ) << 24 ) | ( (DWORD)( r / a ) << 16 ) |
+                                     ( (DWORD)( g / a ) << 8 ) | (DWORD)( b / a ) : 0;
+            }
+        return Draw::Texture( 32, 32, px );
+    }
+
     std::wstring TitleOf( const Plex::Item& it )
     {
         return it.type == "episode" && !it.grandparentTitle.empty() ? it.grandparentTitle : it.title;
@@ -98,6 +205,8 @@ void UserSettings::Load( const char* path )
         else if( k == "stats" )      stats = value != 0;
         else if( k == "brightness" ) brightness = value;
         else if( k == "aspect" )     aspect = value;
+        else if( k == "boost" )      boost = value < 0 ? 0 : value > 12 ? 12 : value;
+        else if( k == "audiodelay" ) audioDelay = value < -8 ? -8 : value > 20 ? 20 : value;
     }
     fclose( f );
     int preset = NearestQualityPreset( quality, kbps );
@@ -110,8 +219,8 @@ void UserSettings::Save( const char* path ) const
     FILE* f = fopen( path, "wb" );
     if( !f )
         return;
-    fprintf( f, "quality=%d\r\nkbps=%d\r\ndirectmax=%d\r\nstats=%d\r\nbrightness=%d\r\naspect=%d\r\n", quality, kbps,
-             directMax, stats ? 1 : 0, brightness, aspect );
+    fprintf( f, "quality=%d\r\nkbps=%d\r\ndirectmax=%d\r\nstats=%d\r\nbrightness=%d\r\naspect=%d\r\nboost=%d\r\naudiodelay=%d\r\n", quality,
+             kbps, directMax, stats ? 1 : 0, brightness, aspect, boost, audioDelay );
     fclose( f );
 }
 
@@ -121,9 +230,12 @@ void UserSettings::Save( const char* path ) const
 //--------------------------------------------------------------------------------------
 Browser::Browser()
     : m_device( NULL ), m_font( NULL ), m_titleFont( NULL ), m_tasks( NULL ), m_images( NULL ), m_settings( NULL ),
-      m_client( NULL ), m_nextId( 1 ), m_sidebarFocus( false ), m_sidebarSel( 0 ), m_toastTick( 0 ),
+      m_client( NULL ), m_nextId( 1 ), m_sidebarFocus( false ), m_crashOffered( false ), m_sidebarSel( 0 ), m_sidebarScroll( 0 ), m_toastTick( 0 ),
       m_repeatTick( 0 ), m_repeatKey( 0 )
 {
+    for( int k = 0; k < 8; ++k )
+        m_icons[k] = NULL;
+    m_iconsMade = false;
 }
 
 void Browser::Startup( IDirect3DDevice9* device, Font* font, Font* titleFont, const D3DRECT& safe,
@@ -158,6 +270,25 @@ void Browser::SetSession( Plex::Client* client, const std::string& clientId, con
     m_sidebarFocus = false;
     m_sidebarSel = 0;
     Push( HOME );
+    if( Report::PreviousCrashed() && !m_crashOffered )
+    {
+        m_crashOffered = true;
+        OpenReport( true );
+    }
+}
+
+void Browser::OpenReport( bool crash )
+{
+    const UserSettings& u = *m_settings;
+    char settings[160];
+    sprintf_s( settings, "conversion %dp %d kbps, direct play up to %dp, aspect %d, boost %d dB, audio delay %d",
+               u.quality, u.kbps, u.directMax, u.aspect, u.boost, u.audioDelay * 25 );
+    std::string url = Report::IssueUrl( crash, LOG_PATH, settings );
+    Push( REPORT );
+    Screen& s = Top();
+    s.crashReport = crash;
+    Report::QrCode( url, s.qr, s.qrSize );
+    Log::Write( "Report: QR code %d modules for %u bytes", s.qrSize, (unsigned)url.size() );
 }
 
 
@@ -481,6 +612,11 @@ void Browser::Update( Pad* pad )
         UpdateSidebar( pressed );
         return;
     }
+    if( ( pressed & XINPUT_GAMEPAD_B ) && s.type == DETAILS && s.reviewsOpen )
+    {
+        s.reviewsOpen = false;
+        return;
+    }
     if( ( pressed & XINPUT_GAMEPAD_B ) && s.type != PIN )
     {
         if( m_stack.size() > 1 )
@@ -634,6 +770,26 @@ void Browser::UpdateDetails( Screen& s, WORD pressed )
         return;
     }
 
+    if( s.reviewsOpen && it.reviews.empty() )
+        s.reviewsOpen = false;      // a reload (Mark watched, refresh) brought none
+    if( s.reviewsOpen )
+    {
+        int last = (int)it.reviews.size() - 1;
+        if( pressed & XINPUT_GAMEPAD_DPAD_DOWN ) s.reviewSel = Clamp( s.reviewSel + 1, 0, last );
+        if( pressed & XINPUT_GAMEPAD_DPAD_UP )   s.reviewSel = Clamp( s.reviewSel - 1, 0, last );
+        if( pressed & XINPUT_GAMEPAD_A )
+            s.reviewsOpen = false;
+        return;
+    }
+
+    // Y: the critics' reviews (a fourth button didn't fit next to Resume / Play from start / Mark watched).
+    if( ( pressed & XINPUT_GAMEPAD_Y ) && !it.reviews.empty() )
+    {
+        s.reviewsOpen = true;
+        s.reviewSel = 0;
+        return;
+    }
+
     bool resume = it.viewOffsetMs > 0;
     int n = resume ? 3 : 2;
     if( pressed & XINPUT_GAMEPAD_DPAD_RIGHT ) s.button = Clamp( s.button + 1, 0, n - 1 );
@@ -692,7 +848,8 @@ void Browser::UpdateSettings( Screen& s, WORD pressed )
     if( pressed & XINPUT_GAMEPAD_DPAD_RIGHT ) step = 1;
     if( pressed & ( XINPUT_GAMEPAD_DPAD_LEFT ) )
     {
-        if( s.sel == SET_ACCOUNT || s.sel == SET_SWITCH || s.sel == SET_SIGNOUT || s.sel == SET_SERVER )
+        if( s.sel == SET_ACCOUNT || s.sel == SET_SWITCH || s.sel == SET_SIGNOUT || s.sel == SET_SERVER ||
+            s.sel == SET_REPORT )
         {
             m_sidebarFocus = true;
             return;
@@ -709,6 +866,11 @@ void Browser::UpdateSettings( Screen& s, WORD pressed )
         if( s.sel == SET_SIGNOUT )
         {
             m_host.signOut();
+            return;
+        }
+        if( s.sel == SET_REPORT )
+        {
+            OpenReport( false );
             return;
         }
         step = 1;
@@ -964,11 +1126,12 @@ void Browser::Render()
     {
     case HOME:     RenderBackground( "" ); RenderHome( s ); break;
     case LIBRARY:  RenderBackground( "" ); RenderGrid( s ); break;
-    case DETAILS:  RenderBackground( s.item.art ); RenderDetails( s ); break;
+    case DETAILS:  RenderBackground( s.item.art ); RenderDetails( s ); if( s.reviewsOpen ) RenderReviews( s ); break;
     case SEASON:   RenderBackground( s.item.art ); RenderSeason( s ); break;
     case SETTINGS: RenderBackground( "" ); RenderSettings( s ); break;
     case USERS:    RenderBackground( "" ); RenderUsers( s ); break;
     case PIN:      RenderBackground( "" ); RenderPin( s ); break;
+    case REPORT:   RenderBackground( "" ); RenderReport( s ); break;
     }
     if( s.type == HOME || s.type == LIBRARY || s.type == SETTINGS )
         RenderSidebar();
@@ -989,7 +1152,32 @@ void Browser::RenderSidebar()
 
     float y = 120;
     int count = (int)m_sections.size() + 2;
-    for( int i = 0; i < count; ++i )
+    // Long library lists scroll: rows from y 120 down to the fixed Switch user / Exit at 550 (a Reddit report:
+    // they overlapped). 7 rows of 50 + the 20 gap above Settings fit.
+    const int VISIBLE = 7;
+    int first = 0, end = count;
+    if( count > VISIBLE )
+    {
+        if( m_sidebarFocus && m_sidebarSel < count )
+        {
+            if( m_sidebarSel < m_sidebarScroll )
+                m_sidebarScroll = m_sidebarSel;
+            if( m_sidebarSel >= m_sidebarScroll + VISIBLE )
+                m_sidebarScroll = m_sidebarSel - VISIBLE + 1;
+        }
+        m_sidebarScroll = Clamp( m_sidebarScroll, 0, count - VISIBLE );
+        first = m_sidebarScroll;
+        end = first + VISIBLE;
+        // little arrows when there is more above / below
+        for( int k = 0; k < 4; ++k )
+        {
+            if( first > 0 )
+                Draw::Rect( 150 - k * 2.0f, 104 + k * 2.0f, 156 + k * 2.0f, 106 + k * 2.0f, C_DIM );
+            if( end < count )
+                Draw::Rect( 150 - k * 2.0f, 536 - k * 2.0f, 156 + k * 2.0f, 538 - k * 2.0f, C_DIM );
+        }
+    }
+    for( int i = first; i < end; ++i )
     {
         std::wstring label = i == 0 ? L"Home" : ( i == count - 1 ? L"Settings" : m_sections[i - 1].title );
         bool active = ( i == 0 && Top().type == HOME ) || ( i == count - 1 && Top().type == SETTINGS ) ||
@@ -1106,17 +1294,25 @@ void Browser::RenderDetails( Screen& s )
         meta += ( meta.empty() ? L"" : L"   " ) + Duration( it.durationMs );
     if( !it.contentRating.empty() )
         meta += ( meta.empty() ? L"" : L"   " ) + Widen( it.contentRating );
-    if( it.rating > 0 )
-    {
-        swprintf_s( buf, L"   %.1f / 10", it.rating );
-        meta += buf;
-    }
     if( it.type == "show" && it.childCount )
     {
         swprintf_s( buf, L"   %d seasons", it.childCount );
         meta += buf;
     }
     Text( m_font, tx, py + 56, C_DIM, meta );
+    // Then the critics' and the audience's score (Tomatometer / Popcornmeter when the server's ratings come from
+    // Rotten Tomatoes) and the format of the file.
+    float mx = tx + m_font->GetTextWidth( Displayable( meta ).c_str() ) + 28;
+    if( it.rating > 0 )
+        mx = RatingBadge( mx, py + 56, it.ratingImage, it.rating );
+    if( it.audienceRating > 0 )
+        mx = RatingBadge( mx, py + 56, it.audienceRatingImage, it.audienceRating );
+    if( !it.format.empty() )
+    {
+        float w = m_font->GetTextWidth( it.format.c_str() ) * 0.8f + 16;
+        Draw::Frame( mx, py + 54, mx + w, py + 82, 1.5f, C_DIM );
+        Text( m_font, mx + 8, py + 58, C_DIM, it.format, 0.8f );
+    }
 
     WrapText( m_font, tx, py + 100, tw, it.type == "show" ? 5 : 8, C_TEXT, it.summary, 0.95f );
 
@@ -1165,6 +1361,13 @@ void Browser::RenderDetails( Screen& s )
         Draw::Rect( tx, by + 64, tx + 400, by + 69, 0x80FFFFFF );
         Draw::Rect( tx, by + 64, tx + 400 * f, by + 69, C_ACCENT );
     }
+    if( !it.reviews.empty() && it.type != "show" )
+    {
+        swprintf_s( buf, L"ASelect|BBack|YCritics (%u)", (unsigned)it.reviews.size() );
+        ButtonHints( CONTENT_R, 662, buf );
+    }
+    else
+        ButtonHints( CONTENT_R, 662, L"ASelect|BBack" );
 }
 
 void Browser::RenderSeason( Screen& s )
@@ -1236,6 +1439,7 @@ void Browser::RenderSettings( Screen& s )
             value = buf;
             break;
         case SET_STATS:      label = L"Stats for nerds"; value = u.stats ? L"<  On  >" : L"<  Off  >"; break;
+        case SET_REPORT:     label = L"Report a problem"; break;
         }
         float y = TOP_Y + 60 + i * 56.0f + ( i >= SET_QUALITY ? 24 : 0 );
         bool focused = !m_sidebarFocus && i == s.sel;
@@ -1280,6 +1484,56 @@ void Browser::RenderUsers( Screen& s )
     }
 }
 
+void Browser::RenderReport( Screen& s )
+{
+    Text( m_titleFont, 100, TOP_Y - 8, C_TEXT,
+          s.crashReport ? L"Multiplex closed after an error last time" : L"Report a problem", 1.2f );
+    float x = 100, y = TOP_Y + 56;
+    const wchar_t* lines[] =
+    {
+        L"Scan this code with your phone's camera.",
+        L"It opens a new issue on GitHub, filled in with",
+        L"the version, your settings and the last lines",
+        L"of the log. Addresses, server names and tokens",
+        L"are left out.",
+        L"",
+        L"Nothing is sent from the console: you read it",
+        L"on your phone and submit it with your GitHub",
+        L"account. Adding what you did helps a lot.",
+    };
+    for( int i = 0; i < (int)( sizeof( lines ) / sizeof( lines[0] ) ); ++i )
+        Text( m_font, x, y + i * 34.0f, C_DIM, lines[i], 0.95f );
+    Text( m_font, x, 640, C_FAINT, L"B  Back", 0.9f );
+
+    if( s.qrSize <= 0 )
+    {
+        Text( m_titleFont, 760, 330, C_ERROR, L"The report does not fit in a code.", 0.9f );
+        return;
+    }
+    // White square with a 4-module quiet zone; each run of dark modules in a row is one rectangle.
+    const float area = 600.0f;     // 4 pixels per module up to version 30
+    float cell = floorf( area / ( s.qrSize + 8 ) );
+    float side = cell * ( s.qrSize + 8 );
+    float qx = 1180 - side, qy = 360 - side / 2;
+    Draw::Rect( qx, qy, qx + side, qy + side, 0xFFFFFFFF );
+    qx += 4 * cell;
+    qy += 4 * cell;
+    for( int row = 0; row < s.qrSize; ++row )
+        for( int col = 0; col < s.qrSize; )
+        {
+            if( !s.qr[row * s.qrSize + col] )
+            {
+                ++col;
+                continue;
+            }
+            int end = col;
+            while( end < s.qrSize && s.qr[row * s.qrSize + end] )
+                ++end;
+            Draw::Rect( qx + col * cell, qy + row * cell, qx + end * cell, qy + ( row + 1 ) * cell, 0xFF000000 );
+            col = end;
+        }
+}
+
 void Browser::RenderPin( Screen& s )
 {
     Text( m_titleFont, 640, 200, C_TEXT, s.title, 1.1f, FONT_CENTER_X );
@@ -1294,4 +1548,101 @@ void Browser::RenderPin( Screen& s )
     }
     Text( m_font, 640, 420, C_DIM, L"Up/Down change digit      Left/Right move      A  OK      B  Cancel", 0.9f,
           FONT_CENTER_X );
+}
+
+void Browser::MakeIcons()
+{
+    if( m_iconsMade )
+        return;
+    m_iconsMade = true;
+    for( int k = 0; k < 8; ++k )
+        m_icons[k] = MakeIcon( k );
+}
+
+void Browser::ButtonHints( float right, float y, const wchar_t* hints )
+{
+    MakeIcons();
+    // Measure first (right-aligned), then draw: disc 30 px, 10 px to the label, 34 px between hints.
+    std::vector<std::wstring> parts;
+    std::wstring all( hints );
+    for( size_t at = 0; at < all.size(); )
+    {
+        size_t bar = all.find( L'|', at );
+        if( bar == std::wstring::npos )
+            bar = all.size();
+        parts.push_back( all.substr( at, bar - at ) );
+        at = bar + 1;
+    }
+    const float scale = 0.85f;
+    float width = 0;
+    for( size_t i = 0; i < parts.size(); ++i )
+        width += 40 + m_font->GetTextWidth( parts[i].c_str() + 1 ) * scale + ( i + 1 < parts.size() ? 34 : 0 );
+    float x = right - width;
+    for( size_t i = 0; i < parts.size(); ++i )
+    {
+        wchar_t b = parts[i][0];
+        int icon = b == L'A' ? 4 : b == L'B' ? 5 : b == L'X' ? 6 : 7;
+        Draw::Image( m_icons[icon], x, y - 3, x + 30, y + 27 );
+        Text( m_font, x + 40, y + 2, C_DIM, parts[i].c_str() + 1, scale );
+        x += 40 + m_font->GetTextWidth( parts[i].c_str() + 1 ) * scale + 34;
+    }
+}
+
+// One score in the details row: an icon and "94%" for Rotten Tomatoes, "IMDb 7.9" and so on. Returns the next x.
+float Browser::RatingBadge( float x, float y, const std::string& image, float value )
+{
+    wchar_t buf[32];
+    int icon = -1;
+    if( image.find( "rottentomatoes" ) != std::string::npos )
+    {
+        icon = image.find( "rotten" ) != std::string::npos && image.find( "rating.rotten" ) != std::string::npos ? 1 :
+               image.find( "spilled" ) != std::string::npos ? 3 : image.find( "upright" ) != std::string::npos ? 2 : 0;
+        swprintf_s( buf, L"%d%%", (int)( value * 10 + 0.5f ) );
+    }
+    else if( image.find( "imdb" ) != std::string::npos )
+        swprintf_s( buf, L"IMDb %.1f", value );
+    else if( image.find( "themoviedb" ) != std::string::npos )
+        swprintf_s( buf, L"TMDB %d%%", (int)( value * 10 + 0.5f ) );
+    else
+        swprintf_s( buf, L"%.1f / 10", value );
+    if( icon >= 0 )
+    {
+        MakeIcons();
+        Draw::Image( m_icons[icon], x, y - 1, x + 26, y + 25 );
+        x += 32;
+    }
+    Text( m_font, x, y, C_TEXT, buf );
+    return x + m_font->GetTextWidth( buf ) + 26;
+}
+
+// The critics' reviews over the details screen: Up/Down move through them, B or A closes.
+void Browser::RenderReviews( Screen& s )
+{
+    const std::vector<Plex::Review>& list = s.item.reviews;
+    Draw::Rect( 0, 0, (float)ScreenWidth(), 720, 0xF4000000 );
+    float x0 = 70, x1 = (float)ScreenWidth() - 70, y0 = 50, y1 = 690;
+    Draw::Rect( x0, y0, x1, y1, 0xF8141414 );
+    wchar_t buf[48];
+    swprintf_s( buf, L"Critic reviews   %d / %u", s.reviewSel + 1, (unsigned)list.size() );
+    Text( m_titleFont, x0 + 30, y0 + 20, C_TEXT, buf );
+    Text( m_font, x0 + 30, y1 - 40, C_FAINT, L"Up / Down  more", 0.8f );
+    ButtonHints( x1 - 30, y1 - 42, L"BClose" );
+    MakeIcons();
+    float y = y0 + 80;
+    for( int i = max( 0, s.reviewSel ); i < (int)list.size() && y < y1 - 150; ++i )
+    {
+        const Plex::Review& r = list[i];
+        float tx = x0 + 30;
+        if( r.verdict )
+        {
+            Draw::Image( m_icons[r.verdict > 0 ? 0 : 1], tx, y, tx + 26, y + 26 );
+            tx += 36;
+        }
+        Text( m_titleFont, tx, y, i == s.reviewSel ? C_TEXT : C_DIM, r.author, 0.85f );
+        float aw = m_titleFont->GetTextWidth( Displayable( r.author ).c_str() ) * 0.85f;
+        Text( m_font, tx + aw + 16, y + 4, C_FAINT, r.source, 0.8f, 0, x1 - tx - aw - 60 );
+        int lines = WrapText( m_font, x0 + 30, y + 36, x1 - x0 - 60, i == s.reviewSel ? 6 : 3,
+                              i == s.reviewSel ? C_TEXT : C_DIM, r.text, 0.85f );
+        y += 36 + lines * 24 + 26;
+    }
 }

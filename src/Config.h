@@ -6,6 +6,7 @@ struct Config
 {
     std::string connection;   // auto (default), local, remote or relay - forces a connection type
     std::string serverName;   // pick this server if the account has several; empty = first owned
+    std::string serverUrl;    // server=http://ip:32400: no plex.tv sign-in; the server must allow this console without auth
     std::string autoplay;     // testing: metadata id to start playing right after connecting
     int         threads;      // video decode threads, 1-4 (default 4)
     int         directMax;    // tallest video played without Plex converting it (default 720)

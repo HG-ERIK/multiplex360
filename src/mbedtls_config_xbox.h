@@ -1,4 +1,4 @@
-// mbedTLS 2.16 configuration for the Xbox 360: TLS 1.2 client only.
+// mbedTLS 2.16 configuration for the Xbox 360: TLS 1.2 client, and server (SmartGlass plugin https).
 // Selected with MBEDTLS_CONFIG_FILE="mbedtls_config_xbox.h".
 #ifndef MBEDTLS_CONFIG_XBOX_H
 #define MBEDTLS_CONFIG_XBOX_H
@@ -15,6 +15,9 @@
 // --- TLS ------------------------------------------------------------------------------
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
+#define MBEDTLS_SSL_SRV_C
+#define MBEDTLS_SSL_CACHE_C             // server: reconnecting phones resume (no RSA work)
+#define MBEDTLS_SSL_TICKET_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION
 #define MBEDTLS_SSL_EXTENDED_MASTER_SECRET

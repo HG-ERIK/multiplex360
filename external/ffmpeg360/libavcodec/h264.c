@@ -1076,6 +1076,12 @@ static av_always_inline void dctcoef_set(H264Context *h, DCTELEM *mb, int index,
         ((int32_t*)mb)[index] = value;
 }
 
+/* Test switches (own-decoder experiments): measure the CPU part alone, without motion compensation and/or
+   the loop filter (the picture is wrong then). */
+int ff_h264_test_skip_mc = 0, ff_h264_test_skip_deblock = 0;
+/* Test hook: called after motion compensation of each inter macroblock (prediction still without residual). */
+void (*ff_h264_mc_hook)(H264Context *h, const uint8_t *dest_y, const uint8_t *dest_cb, const uint8_t *dest_cr, int linesize, int uvlinesize) = NULL;
+
 static av_always_inline void hl_decode_mb_internal(H264Context *h, int simple, int pixel_shift){
     MpegEncContext * const s = &h->s;
     const int mb_x= s->mb_x;
@@ -1274,11 +1280,13 @@ static av_always_inline void hl_decode_mb_internal(H264Context *h, int simple, i
             }
             if(h->deblocking_filter)
                 xchg_mb_border(h, dest_y, dest_cb, dest_cr, linesize, uvlinesize, 0, simple, pixel_shift);
-        }else if(is_h264){
+        }else if(is_h264 && !ff_h264_test_skip_mc){
             ff_hl_motion(h, dest_y, dest_cb, dest_cr,
                       s->me.qpel_put, s->dsp.put_h264_chroma_pixels_tab,
                       s->me.qpel_avg, s->dsp.avg_h264_chroma_pixels_tab,
                       h->h264dsp.weight_h264_pixels_tab, h->h264dsp.biweight_h264_pixels_tab);
+            if(ff_h264_mc_hook)
+                ff_h264_mc_hook(h, dest_y, dest_cb, dest_cr, linesize, uvlinesize);
         }
 
 
@@ -2227,7 +2235,7 @@ static int decode_slice_header(H264Context *h, H264Context *h0){
         }
     }
 
-    if(   s->avctx->skip_loop_filter >= AVDISCARD_ALL
+    if(   s->avctx->skip_loop_filter >= AVDISCARD_ALL || ff_h264_test_skip_deblock
        ||(s->avctx->skip_loop_filter >= AVDISCARD_NONKEY && h->slice_type_nos != FF_I_TYPE)
        ||(s->avctx->skip_loop_filter >= AVDISCARD_BIDIR  && h->slice_type_nos == FF_B_TYPE)
        ||(s->avctx->skip_loop_filter >= AVDISCARD_NONREF && h->nal_ref_idc == 0))
@@ -3563,3 +3571,155 @@ AVCodec h264_vdpau_decoder = {
 #endif
 };
 #endif
+
+/* ---- Test recorder for the own-decoder experiments (src/gpumath): motion compensation of one picture ---- */
+#include "../../../src/gpumath/MotionDump.h"
+
+static MotionDump* g_md;
+static const uint8_t* g_refPtr[MD_MAXREF];
+
+static int RefIndex( H264Context* h, const Picture* pic )
+{
+    int i, r;
+    for( i = 0; i < g_md->refCount; ++i )
+        if( g_refPtr[i] == pic->data[0] )
+            return i;
+    if( g_md->refCount >= MD_MAXREF )
+        return -2;
+    i = g_md->refCount++;
+    g_refPtr[i] = pic->data[0];
+    for( r = 0; r < DD_H; ++r )
+        memcpy( g_md->refs[i] + r * DD_W, pic->data[0] + r * h->s.linesize, DD_W );
+    for( r = 0; r < DD_H / 2; ++r )
+    {
+        memcpy( g_md->refs[i] + DD_W * DD_H + r * DD_W / 2, pic->data[1] + r * h->s.uvlinesize, DD_W / 2 );
+        memcpy( g_md->refs[i] + DD_W * DD_H * 5 / 4 + r * DD_W / 2, pic->data[2] + r * h->s.uvlinesize, DD_W / 2 );
+    }
+    return i;
+}
+
+/* FFmpeg's weight_h264 / biweight_h264 folded into one formula (see MdWeight). */
+static void Single( MdWeight* w, int list, int logwd, int weight, int off )
+{
+    w->mode = 2;
+    w->shift = (short)logwd;
+    w->w0 = (short)( list == 0 ? weight : 0 );
+    w->w1 = (short)( list == 1 ? weight : 0 );
+    w->offset = (short)( ( off << logwd ) + ( logwd ? 1 << ( logwd - 1 ) : 0 ) );
+}
+
+static void Bi( MdWeight* w, int logwd, int w0, int w1, int off )
+{
+    w->mode = 2;
+    w->shift = (short)( logwd + 1 );
+    w->w0 = (short)w0;
+    w->w1 = (short)w1;
+    w->offset = (short)( ( ( off + 1 ) | 1 ) << logwd );
+}
+
+static void MotionDumpHook( H264Context* h, const uint8_t* dy, const uint8_t* dcb, const uint8_t* dcr, int ls, int uvls )
+{
+    MpegEncContext* s = &h->s;
+    int mbx = s->mb_x, mby = s->mb_y, r, bx, by, l, c;
+    g_md->interMb[mby * ( DD_W / 16 ) + mbx] = 1;
+    g_md->useWeight = h->use_weight;
+    g_md->useWeightChroma = h->use_weight_chroma;
+    for( r = 0; r < 16; ++r )
+        memcpy( g_md->pred[0] + ( mby * 16 + r ) * DD_W + mbx * 16, dy + r * ls, 16 );
+    for( r = 0; r < 8; ++r )
+    {
+        memcpy( g_md->pred[1] + ( mby * 8 + r ) * DD_W / 2 + mbx * 8, dcb + r * uvls, 8 );
+        memcpy( g_md->pred[2] + ( mby * 8 + r ) * DD_W / 2 + mbx * 8, dcr + r * uvls, 8 );
+    }
+    for( by = 0; by < 4; ++by )
+        for( bx = 0; bx < 4; ++bx )
+        {
+            /* Like hl_motion: the motion of a block comes from the first 4x4 block of its partition. */
+            int mb_type = s->current_picture.mb_type[h->mb_xy], n, part, i8 = ( by >> 1 ) * 2 + ( bx >> 1 ), dirType;
+            int idx, refn[2], bi, weighted;
+            MdBlock* b;
+            if( IS_16X16( mb_type ) ) { n = 0; part = 0; dirType = mb_type; }
+            else if( IS_16X8( mb_type ) ) { n = by < 2 ? 0 : 8; part = by < 2 ? 0 : 1; dirType = mb_type; }
+            else if( IS_8X16( mb_type ) ) { n = bx < 2 ? 0 : 4; part = bx < 2 ? 0 : 1; dirType = mb_type; }
+            else
+            {
+                int st = h->sub_mb_type[i8];
+                n = 4 * i8;
+                if( IS_SUB_8X4( st ) ) n += ( by & 1 ) * 2;
+                else if( IS_SUB_4X8( st ) ) n += bx & 1;
+                else if( !IS_SUB_8X8( st ) ) n += ( by & 1 ) * 2 + ( bx & 1 );
+                part = 0;
+                dirType = st;
+            }
+            idx = scan8[n];
+            if( g_md->blockCount >= MD_MAXB )
+                return;
+            b = &g_md->blocks[g_md->blockCount++];
+            b->x = (unsigned short)( mbx * 16 + bx * 4 );
+            b->y = (unsigned short)( mby * 16 + by * 4 );
+            for( l = 0; l < 2; ++l )
+            {
+                refn[l] = IS_DIR( dirType, part, l ) ? h->ref_cache[l][idx] : -1;
+                if( refn[l] >= 0 )
+                {
+                    b->ref[l] = (signed char)RefIndex( h, &h->ref_list[l][refn[l]] );
+                    b->mv[l][0] = h->mv_cache[l][idx][0];
+                    b->mv[l][1] = h->mv_cache[l][idx][1];
+                }
+                else
+                {
+                    b->ref[l] = -1;
+                    b->mv[l][0] = b->mv[l][1] = 0;
+                }
+            }
+            bi = refn[0] >= 0 && refn[1] >= 0;
+            weighted = ( h->use_weight == 2 && bi && h->implicit_weight[refn[0]][refn[1]][mby & 1] != 32 ) || h->use_weight == 1;
+            for( c = 0; c < 3; ++c )
+            {
+                MdWeight* w = &b->wt[c];
+                memset( w, 0, sizeof( *w ) );
+                if( !weighted )
+                    w->mode = (short)( bi ? 1 : 0 );
+                else if( bi && h->use_weight == 2 )
+                {
+                    int w0 = h->implicit_weight[refn[0]][refn[1]][mby & 1];
+                    Bi( w, 5, w0, 64 - w0, 0 );
+                }
+                else if( bi )
+                {
+                    if( c == 0 )
+                        Bi( w, h->luma_log2_weight_denom, h->luma_weight[refn[0]][0][0], h->luma_weight[refn[1]][1][0],
+                            h->luma_weight[refn[0]][0][1] + h->luma_weight[refn[1]][1][1] );
+                    else
+                        Bi( w, h->chroma_log2_weight_denom, h->chroma_weight[refn[0]][0][c - 1][0],
+                            h->chroma_weight[refn[1]][1][c - 1][0],
+                            h->chroma_weight[refn[0]][0][c - 1][1] + h->chroma_weight[refn[1]][1][c - 1][1] );
+                }
+                else
+                {
+                    int list = refn[1] >= 0 ? 1 : 0, rn = refn[list];
+                    if( c == 0 )
+                        Single( w, list, h->luma_log2_weight_denom, h->luma_weight[rn][list][0], h->luma_weight[rn][list][1] );
+                    else if( h->use_weight_chroma )
+                        Single( w, list, h->chroma_log2_weight_denom, h->chroma_weight[rn][list][c - 1][0],
+                                h->chroma_weight[rn][list][c - 1][1] );
+                    else
+                        w->mode = 0;
+                }
+            }
+        }
+}
+
+void ff_h264_mc_record( MotionDump* md )
+{
+    g_md = md;
+    if( !md )
+    {
+        ff_h264_mc_hook = NULL;
+        return;
+    }
+    md->blockCount = md->refCount = 0;
+    memset( md->interMb, 0, sizeof( md->interMb ) );
+    memset( (void*)g_refPtr, 0, sizeof( g_refPtr ) );
+    ff_h264_mc_hook = MotionDumpHook;
+}

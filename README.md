@@ -8,10 +8,13 @@ many pixels at once instead of one by one.
 
 ![Home screen](docs/home.png)
 
-- Sign in with a plex.tv/link code, Plex Home profiles
+- Sign in with a plex.tv/link code or a QR code, Plex Home profiles
 - Works at home, over the internet and through Plex Relay
-- H.264 up to 720p plays directly on the console (FFmpeg with VMX128 code); anything else
-  is converted by your Plex server
+- H.264 up to 1080p30 and 720p60 plays directly on the console's GPU decoder
+  ([Xbox360-GPU-Video-Decoding](https://github.com/HG-ERIK/Xbox360-GPU-Video-Decoding));
+  anything else is converted by your Plex server
+- 5.1 / 7.1 surround: AC3, E-AC3, DTS, AAC, FLAC, TrueHD, PCM
+- Report a problem: a QR code opens a filled-in GitHub issue
 - Audio and subtitle tracks, quality presets, resume and watched state
 - Fills 4:3 TVs too (set the console to 4:3 / normal)
 - Updates itself: when a new release is out it asks, shows what's new, and installs it (your
@@ -46,5 +49,6 @@ Needs the Xbox 360 XDK (2.0.21256) and Visual Studio 2010 SP1: `tools\build.ps1`
 - [FFmpeg](https://ffmpeg.org) 0.7, from the FFPlay360 port
 - [mbedTLS](https://github.com/Mbed-TLS/mbedtls) 2.16
 - [Inter](https://rsms.me/inter/) font (SIL Open Font License)
+- [QR Code generator](https://github.com/nayuki/QR-Code-generator) 1.8.0 by Project Nayuki (MIT License)
 
 Not affiliated with Plex, Inc. or Microsoft. Licensed under the GPLv3.

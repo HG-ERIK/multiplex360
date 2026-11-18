@@ -1,12 +1,70 @@
 #include <xtl.h>
 #include <xaudio2.h>
+#include <xapofx.h>
+#include <xaudio2fx.h>
+#pragma comment( lib, "xapofx.lib" )
 #include <d3dx9.h>
 #include <stdio.h>
+#include <math.h>
 #include "FFPlayer.h"
 #include "ffglue.h"
 #include "Http.h"
 #include "Log.h"
 #include "Guard.h"
+#ifdef GPUPLAYER
+#include <xgraphics.h>
+#include <deque>
+#include <set>
+#include "GpuH264.h"
+#include <xav.h>
+#endif
+
+#ifdef GPUPLAYER
+// State of the GPU decoding path (see GpuFeedLoop, GpuTake, GpuSelect).
+struct FFPlayer::GpuState
+{
+    CRITICAL_SECTION                 lock;
+    HANDLE                           dataEvent;
+    std::deque< std::vector<BYTE> >  chunks;    // Annex B, one packet each, waiting for the decoder
+    std::deque<__int64>              chunkStamps;   // their time stamps (GpuStamp)
+    std::multiset<__int64>           stamps;    // stamps fed since the start / the last seek, not yet out (frames come out in time order)
+    std::vector<BYTE>                stage;     // what the decoder is reading now
+    volatile long                    fed, taken;
+    volatile LONG                    flushGen;
+    LONG                             seenGen;
+    double                           lastT, frameDur;
+    int                              level;
+    int                              maxInFlight;      // access units the feed lets into the decoder at once
+    bool                             opened;
+    volatile bool                    needHeaders;   // SPS/PPS go in front of the next keyframe only (open, seek)
+    GpuH264::Frame                   q[8];      // decoded, waiting for their time (GpuH264::QUEUE_FRAMES of them)
+    double                           qPts[8];
+    void PopFront() { for( int i = 1; i < qn; ++i ) { q[i - 1] = q[i]; qPts[i - 1] = qPts[i]; } --qn; }
+    int                              qn;
+    GpuH264::Frame                   cur;       // on screen
+    bool                             held;
+    volatile double                  firstPts;  // first frame that will be shown (not pre-roll, not before a seek target)
+    volatile LONG                    ready;     // such frames queued since the start / the last seek (sound waits for 2)
+    DWORD                            flushTick; // when the last seek started (log: how long the way to its target took)
+    long                             skipped;   // frames decoded since then only to reach the target
+    D3DTexture                       tex[3];    // headers over the planes of cur
+    double                           vClock;    // vsync-locked clock (GpuSelect)
+    double                           vBias;     // keeps picture times away from the refresh edge
+    LONG                             vBlank;    // vertical blank count it belongs to
+    bool                             vOn;
+    DWORD                            renderThread, oldCore;    // render thread moved to another core (GpuPump)
+    int                              oldPriority;
+    GpuState() : dataEvent( CreateEvent( NULL, FALSE, FALSE, NULL ) ), fed( 0 ), taken( 0 ), flushGen( 0 ), seenGen( 0 ),
+                 lastT( 0 ), frameDur( 1.0 / 25 ), level( 41 ), maxInFlight( GpuH264::MAX_IN_FLIGHT ), opened( false ), needHeaders( true ), qn( 0 ), held( false ), firstPts( -1.0 ), ready( 0 ), flushTick( 0 ), skipped( 0 ),
+                 vClock( 0 ), vBias( 0 ), vBlank( 0 ), vOn( false ), renderThread( 0 ), oldCore( 0 ), oldPriority( 0 )
+    {
+        InitializeCriticalSection( &lock );
+    }
+    ~GpuState() { CloseHandle( dataEvent ); DeleteCriticalSection( &lock ); }
+};
+extern volatile LONG g_missedBlanks;    // GpuFrame.cpp: refreshes without a swap
+static LONG s_lateFrames;               // pictures that went on screen a refresh or more after their time
+#endif
 
 namespace
 {
@@ -103,9 +161,9 @@ namespace
 
 FFPlayer::FFPlayer()
     : m_device( NULL ), m_vs( NULL ), m_ps( NULL ), m_decl( NULL ), m_texW( 0 ), m_texH( 0 ),
-      m_haveFrame( false ), m_frameW( 0 ), m_frameH( 0 ), m_frameColorspace( 0 ), m_frameFullRange( 0 ),
+      m_haveFrame( false ), m_frameW( 0 ), m_frameH( 0 ), m_videoW( 0 ), m_videoH( 0 ), m_decodeThreads( 0 ), m_frameColorspace( 0 ), m_frameFullRange( 0 ),
       m_brightness( 0.0f ), m_xaudio( NULL ), m_master( NULL ),
-      m_voice( NULL ), m_voiceRate( 0 ), m_voiceChannels( 0 ), m_audioNext( 0 ), m_samplesAtBase( 0 ),
+      m_voice( NULL ), m_testVoice( NULL ), m_testPcm( NULL ), m_voiceRate( 0 ), m_voiceChannels( 0 ), m_levelFrames( 0 ), m_limiter( false ), m_meter( false ), m_outPeak( 0 ), m_outRmsSum( 0 ), m_outRmsN( 0 ), m_boostDb( 0 ), m_audioDelayMs( 0 ), m_boostApplied( -1 ), m_audioNext( 0 ), m_samplesAtBase( 0 ), m_underruns( 0 ), m_samplesSubmitted( 0 ),
       m_audioBasePts( 0 ), m_audioStarted( 0 ), m_quit( 0 ), m_seekRequest( 0 ), m_seekTarget( 0 ),
       m_flushing( 0 ), m_decodersParked( 0 ), m_current( 0 ), m_stream( NULL ), m_subWanted( -1 ), m_subChanged( 0 ), m_file( INVALID_HANDLE_VALUE ), m_streamPos( 0 ),
       m_streamSize( -1 ), m_media( NULL ), m_hasAudio( false ), m_hasVideo( false ), m_lastShowTick( 0 ), m_duration( 0 ), m_startSeconds( 0 ), m_timeOffset( 0 ),
@@ -113,6 +171,9 @@ FFPlayer::FFPlayer()
       m_lastPts( 0 ), m_decoded( 0 ), m_dropped( 0 ), m_shown( 0 ), m_catchups( 0 ), m_bytesRead( 0 ), m_skippingB( false ), m_catchLevel( 0 ), m_seekFloor( -1.0 ), m_reachingFloor( 0 ), m_speedTest( false ),
       m_aspect( ASPECT_AUTO ), m_pixelAspect( 1.0 ), m_tvAspect( 16.0f / 9.0f ), m_screenSaverOff( false ), m_connectionLost( 0 ),
       m_statsTick( 0 )
+#ifdef GPUPLAYER
+      , m_g( NULL ), m_gpuWanted( true ), m_gpuOnly( false ), m_x( NULL ), m_psRgb( NULL )
+#endif
 {
     m_tex[0] = m_tex[1] = m_tex[2] = NULL;
     m_threads[0] = m_threads[1] = m_threads[2] = NULL;
@@ -128,6 +189,8 @@ FFPlayer::FFPlayer()
 FFPlayer::~FFPlayer()
 {
     Stop();
+    SyncTest( false );
+    delete[] m_testPcm;
     for( int i = 0; i < 3; ++i )
         if( m_tex[i] )
             m_tex[i]->Release();
@@ -156,6 +219,26 @@ bool FFPlayer::Startup( IDirect3DDevice9* device )
     HRESULT hr = XAudio2Create( &m_xaudio, 0, XboxThread5 );
     if( SUCCEEDED( hr ) )
         hr = m_xaudio->CreateMasteringVoice( &m_master );
+    if( SUCCEEDED( hr ) )
+    {
+        // A limiter on the output, used only with a volume boost (Options > Volume boost).
+        // Then a volume meter, so the log shows the level that really goes out (the HDMI capture can't
+        // record a Dolby Digital output).
+        IUnknown *fx = NULL, *meter = NULL;
+        if( SUCCEEDED( CreateFX( __uuidof( FXMasteringLimiter ), &fx ) ) && SUCCEEDED( XAudio2CreateVolumeMeter( &meter, 0 ) ) )
+        {
+            XAUDIO2_VOICE_DETAILS details;
+            m_master->GetVoiceDetails( &details );
+            XAUDIO2_EFFECT_DESCRIPTOR desc[2] = { { fx, FALSE, details.InputChannels }, { meter, TRUE, details.InputChannels } };
+            XAUDIO2_EFFECT_CHAIN chain = { 2, desc };
+            m_limiter = m_meter = SUCCEEDED( m_master->SetEffectChain( &chain ) );
+        }
+        if( fx )
+            fx->Release();
+        if( meter )
+            meter->Release();
+        Log::Write( "Audio output: %ls, limiter %s", SpeakerInfo().c_str(), m_limiter ? "ready" : "not available" );
+    }
     if( FAILED( hr ) )
     {
         Log::Write( "XAudio2 init failed 0x%08X - video only", hr );
@@ -212,7 +295,8 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
     m_current = 0;
     m_error.clear();
     m_info.clear();
-    m_quit = m_seekRequest = m_flushing = m_decodersParked = 0;
+    m_videoW = m_videoH = 0;
+    m_quit =m_seekRequest = m_flushing = m_decodersParked = 0;
     m_opened = m_ended = m_audioStarted = 0;
     m_paused = false;
     m_haveFrame = false;
@@ -239,14 +323,29 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
     m_subChanged = 0;
 
     m_active = true;
+#ifdef GPUPLAYER
+    if( XavOpen() )
+        return;
+#endif
     m_threads[0] = StartThread( DemuxThread, this, DEMUX_CPU );
 }
 
 void FFPlayer::Stop()
 {
+    SyncTest( false );
     if( !m_active )
         return;
     Log::Write( "Player stopping" );
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        XavStop();
+        m_active = false;
+        KeepScreenAwake( false );
+        Log::Write( "Player stopped (XAV: shown %ld, dropped %ld)", m_shown, m_dropped );
+        return;
+    }
+#endif
     InterlockedExchange( &m_quit, 1 );
     WakeAll();
 
@@ -284,6 +383,9 @@ void FFPlayer::Stop()
         m_media = NULL;
     }
     Log::Write( "Player media closed" );
+#ifdef GPUPLAYER
+    GpuClose();
+#endif
     delete m_stream;
     m_stream = NULL;
     if( m_file != INVALID_HANDLE_VALUE )
@@ -466,6 +568,9 @@ bool FFPlayer::OpenMedia( std::string& error )
         swprintf_s( buf, L"%s %dx%d%s%s", Widen( info.videoCodec ).c_str(), info.width, info.height,
                     info.hasAudio ? L" / " : L"", Widen( info.audioCodec ).c_str() );
         m_info = buf;
+        m_decodeThreads = info.threads;
+        m_videoW = info.hasVideo ? info.width : 0;
+        m_videoH = info.hasVideo ? info.height : 0;
         Log::Write( "Opened %s: %s %dx%d %.2f fps, audio %s %d Hz %d ch, %.0f s (%u ms); %d threads (%s), profile %d level %d refs %d",
                     info.container, info.videoCodec, info.width, info.height, info.fps, info.audioCodec,
                     info.sampleRate, info.channels, info.duration, GetTickCount() - start, info.threads,
@@ -475,6 +580,15 @@ bool FFPlayer::OpenMedia( std::string& error )
         Log::Write( "VMX chroma: %s (%d), luma: %s (%d)", fg_vmx_status() == 0 ? "in use" : "not used",
                     fg_vmx_status(), fg_vmx_qpel_status() == 0 ? "in use" : "not used", fg_vmx_qpel_status() );
 
+#ifdef GPUPLAYER
+        GpuMaybeStart( info );
+        if( m_gpuOnly && m_hasVideo && !m_g )
+        {
+            error = "Not supported: the GPU plays H.264 (8-bit) up to 1080p, and WMV";
+            Log::Write( "GPU only: %s %dx%d profile %d refused", info.videoCodec, info.width, info.height, info.profile );
+            return false;
+        }
+#endif
         // Never skip deblocking on reference frames: errors smear until the next keyframe.
         fg_set_fast( m_media, 0 );
         return true;
@@ -561,6 +675,10 @@ void FFPlayer::DoSeek( double seconds )
     while( m_decodersParked < decoders && !m_quit )
         Sleep( 2 );
 
+#ifdef GPUPLAYER
+    if( m_g )
+        GpuFlush();
+#endif
     ClearQueue( m_videoQ );
     ClearQueue( m_audioQ );
     EnterCriticalSection( &m_lock );
@@ -685,6 +803,13 @@ void FFPlayer::DemuxLoop()
 //--------------------------------------------------------------------------------------
 void FFPlayer::VideoLoop()
 {
+#ifdef GPUPLAYER
+    if( m_g )
+    {
+        GpuFeedLoop();
+        return;
+    }
+#endif
     bool draining = false;
     while( !m_quit )
     {
@@ -797,12 +922,26 @@ void FFPlayer::AudioLoop()
     FgInfo info;
     fg_get_info( m_media, &info );
 
+    // TrueHD packets hold 40 samples (0.8 ms): one voice buffer each, the 10 spare buffers held 8 ms of sound and
+    // any 8 ms stall was a crackle (TrueHD test clips, 2026-11-15; the decoded samples are bit-exact). Small
+    // packets are gathered into buffers of at least STAGE_FRAMES samples (21 ms at 48 kHz) first.
+    const int STAGE_FRAMES = 1024;
+    std::vector<short> stage;
+    double stagePts = -1.0;
+    int stageRate = 0, stageChannels = 0;
+
     while( !m_quit )
     {
         bool eof = false;
         FgPacket* pkt = Pop( m_audioQ, m_audioData, eof );
         if( !pkt )
+        {
+            // End of the stream: what is gathered still plays. A seek or quit: it is stale.
+            if( eof && !stage.empty() && !m_quit )
+                SubmitAudio( &stage[0], (int)( stage.size() * 2 ), stagePts, stageRate, stageChannels );
+            stage.clear();
             continue;
+        }
         double pts;
         int bytes = fg_decode_audio( m_media, pkt, &pcm[0], PCM_BYTES, &pts );
         fg_free_packet( pkt );
@@ -816,7 +955,23 @@ void FFPlayer::AudioLoop()
             if( pts >= 0 && info.sampleRate > 0 &&
                 pts + (double)bytes / ( info.sampleRate * channels * 2 ) < m_seekFloor )
                 continue;   // before the seek target
-            SubmitAudio( &pcm[0], bytes, pts, info.sampleRate, channels );
+            if( !stage.empty() && ( channels != stageChannels || info.sampleRate != stageRate ) )
+            {
+                SubmitAudio( &stage[0], (int)( stage.size() * 2 ), stagePts, stageRate, stageChannels );
+                stage.clear();
+            }
+            if( stage.empty() )
+            {
+                stagePts = pts;
+                stageRate = info.sampleRate;
+                stageChannels = channels;
+            }
+            stage.insert( stage.end(), pcm.begin(), pcm.begin() + bytes / 2 );
+            if( (int)( stage.size() / channels ) >= STAGE_FRAMES )
+            {
+                SubmitAudio( &stage[0], (int)( stage.size() * 2 ), stagePts, stageRate, stageChannels );
+                stage.clear();
+            }
         }
     }
 }
@@ -847,17 +1002,87 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
         }
         m_voiceRate = rate;
         m_voiceChannels = channels;
+        m_samplesSubmitted = 0;
         m_audioStarted = 0;
         Log::Write( "Audio voice %d Hz %d ch", rate, channels );
+        m_boostApplied = -1;
+        m_levelFrames = 0;
+        for( int c = 0; c < 8; ++c )
+            m_levelSum[c] = 0;
+    }
+
+    if( m_boostApplied != m_boostDb )
+    {
+        m_boostApplied = m_boostDb;
+        m_voice->SetVolume( powf( 10.0f, m_boostApplied / 20.0f ) );
+        if( m_limiter )
+        {
+            if( m_boostApplied > 0 )
+                m_master->EnableEffect( 0 );
+            else
+                m_master->DisableEffect( 0 );
+        }
+        Log::Write( "Volume boost %ld dB", m_boostApplied );
+    }
+
+    if( m_meter )
+    {
+        float peak[8] = { 0 }, rms[8] = { 0 };
+        XAUDIO2_VOICE_DETAILS details;
+        m_master->GetVoiceDetails( &details );
+        XAUDIO2FX_VOLUMEMETER_LEVELS levels = { peak, rms, details.InputChannels > 8 ? 8 : details.InputChannels };
+        m_master->GetEffectParameters( 1, &levels, sizeof( levels ) );
+        float p = 0, r = 0;
+        for( UINT32 c = 0; c < levels.ChannelCount; ++c )
+        {
+            if( peak[c] > p ) p = peak[c];
+            if( rms[c] > r ) r = rms[c];
+        }
+        if( p > m_outPeak )
+            m_outPeak = p;
+        m_outRmsSum += r * r;
+        ++m_outRmsN;
+    }
+
+    // Once per voice: the level of each channel over the first second, in the order the voice gets them
+    // (WAVE order: FL FR FC LFE BL BR SL SR). The audio test clips (tools\audiotest.ps1) start with a tone
+    // that gets louder by channel, so this line shows whether the channel order is right.
+    if( m_levelFrames < rate )
+    {
+        int frames = bytes / ( 2 * channels );
+        for( int i = 0; i < frames; ++i )
+            for( int c = 0; c < channels; ++c )
+            {
+                double v = pcm[i * channels + c];
+                m_levelSum[c] += v * v;
+            }
+        m_levelFrames += frames;
+        if( m_levelFrames >= rate )
+        {
+            char line[160];
+            int at = sprintf_s( line, "Audio levels (dB, first second, WAVE order):" );
+            for( int c = 0; c < channels; ++c )
+            {
+                double rms = sqrt( m_levelSum[c] / m_levelFrames ) / 32768.0;
+                at += sprintf_s( line + at, sizeof( line ) - at, " %.0f", rms > 0 ? 20 * log10( rms ) : -99.0 );
+            }
+            Log::Write( "%s", line );
+        }
     }
 
     // Keep two buffers spare so a queued one is never overwritten.
     XAUDIO2_VOICE_STATE st;
+    bool counted = false;
     for( ;; )
     {
         if( m_quit || m_flushing )
             return false;
         m_voice->GetState( &st );
+        if( st.BuffersQueued == 0 && m_audioStarted && !m_paused && !counted )
+        {
+            InterlockedIncrement( &m_underruns );     // the voice played everything we gave it
+            counted = true;
+        }
         if( st.BuffersQueued < AUDIO_BUFFERS - 2 )
             break;
         Sleep( 5 );
@@ -889,6 +1114,13 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
                 ready += m_frames[i].ready ? 1 : 0;
             if( ready >= FRAME_COUNT - 1 )
                 break;
+#ifdef GPUPLAYER
+            // Frames that will be shown, not merely decoded: pre-roll before the start and frames before
+            // a seek target were counted too, so the sound (and the clock) started while the picture was
+            // still decoding its way there, and the first pictures came late (2026-11-12).
+            if( m_g && m_g->ready >= 2 )
+                break;
+#endif
             Sleep( 5 );
         }
         if( m_quit || m_flushing )
@@ -896,6 +1128,7 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
 
         m_voice->GetState( &st );
         m_samplesAtBase = st.SamplesPlayed;
+        m_samplesSubmitted = st.SamplesPlayed;      // a flush dropped what was queued
         m_audioBasePts = pts >= 0 ? pts : m_lastPts;
 
         // Sound that starts later than the picture: play silence for the gap so the
@@ -906,6 +1139,10 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             if( m_frames[i].ready && m_frames[i].pts >= 0 && ( first < 0 || m_frames[i].pts < first ) )
                 first = m_frames[i].pts;
         LeaveCriticalSection( &m_lock );
+#ifdef GPUPLAYER
+        if( m_g )
+            first = m_g->firstPts;
+#endif
         double gap = first >= 0 && pts >= 0 ? pts - first : 0.0;
         if( gap > 0.1 && gap < 25.0 )
         {
@@ -922,11 +1159,13 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             sb.LoopLength = samples;
             sb.LoopCount = loops - 1;
             m_voice->SubmitSourceBuffer( &sb );
+            m_samplesSubmitted += (UINT64)samples * loops;
             m_audioBasePts = pts - (double)samples * loops / rate;
             Log::Write( "Sound starts %.2f s after the picture: padded with silence", gap );
         }
     }
     m_voice->SubmitSourceBuffer( &xb );
+    m_samplesSubmitted += bytes / ( channels * 2 );
     if( !m_audioStarted )
     {
         if( !m_paused )
@@ -946,7 +1185,9 @@ double FFPlayer::Clock() const
             return -1.0;    // video waits for audio to start
         XAUDIO2_VOICE_STATE st;
         m_voice->GetState( &st );
-        return m_audioBasePts + (double)( st.SamplesPlayed - m_samplesAtBase ) / m_voiceRate;
+        // The sound reaches the ear later than the samples are played when a TV / ARC / receiver sits in
+        // between: the pictures wait the same time (Options > Audio delay).
+        return m_audioBasePts + (double)( st.SamplesPlayed - m_samplesAtBase ) / m_voiceRate - m_audioDelayMs / 1000.0;
     }
     if( m_paused )
         return m_wallBase;
@@ -955,6 +1196,10 @@ double FFPlayer::Clock() const
 
 double FFPlayer::Position() const
 {
+#ifdef GPUPLAYER
+    if( m_x )
+        return m_timeOffset + m_lastPts;     // XavUpdate keeps it from XAV's status
+#endif
     double c = Clock();
     return m_timeOffset + ( c >= 0 ? c : m_lastPts );
 }
@@ -980,6 +1225,16 @@ const wchar_t* FFPlayer::AspectName( int mode )
 
 void FFPlayer::Update()
 {
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        XavUpdate();
+        KeepScreenAwake( m_active && m_opened && !m_paused );
+        return;
+    }
+    if( m_g )
+        GpuPump();
+#endif
     KeepScreenAwake( m_active && m_opened && !m_paused );
     if( !m_active )
         return;
@@ -996,6 +1251,10 @@ void FFPlayer::Update()
         bool pending = false;
         for( int i = 0; i < FRAME_COUNT; ++i )
             pending = pending || m_frames[i].ready;
+#ifdef GPUPLAYER
+        if( m_g )
+            pending = m_g->qn > 0;
+#endif
         if( !pending )
         {
             if( m_connectionLost )
@@ -1018,7 +1277,91 @@ void FFPlayer::Update()
         LeaveCriticalSection( &m_lock );
         Log::Write( "Stats: pos %.1f, decoded %ld, shown %ld, dropped %ld, B-skip episodes %ld, queues v%u a%u",
                     Position(), m_decoded, m_shown, m_dropped, m_catchups, (unsigned)vq, (unsigned)aq );
+        if( m_outRmsN > 0 )
+        {
+            double rms = sqrt( m_outRmsSum / m_outRmsN );
+            XAUDIO2_PERFORMANCE_DATA perf;
+            ZeroMemory( &perf, sizeof( perf ) );
+            if( m_xaudio )
+                m_xaudio->GetPerformanceData( &perf );
+            Log::Write( "Audio out: peak %.1f dB, loudest channel RMS %.1f dB, glitches %u, underruns %ld", m_outPeak > 0 ? 20 * log10( m_outPeak ) : -99.0,
+                        rms > 0 ? 20 * log10( rms ) : -99.0, (unsigned)perf.GlitchesSinceEngineStarted, m_underruns );
+            m_outPeak = 0;
+            m_outRmsSum = 0;
+            m_outRmsN = 0;
+        }
+#ifdef GPUPLAYER
+        if( m_g )
+        {
+            long waiting, most;
+            GpuH264::Backlog( waiting, most );
+            Log::Write( "GPU: fed %ld, taken %ld, queued %d, clock %.2f; 5 s: drawn %ld; GPU backlog %ld (most %ld); late pictures %ld, refreshes missed %ld",
+                        m_g->fed, m_g->taken, m_g->qn, Clock(), GpuH264::TakeDrawn(), waiting, most,
+                        InterlockedExchange( &s_lateFrames, 0 ), InterlockedExchange( &g_missedBlanks, 0 ) );
+        }
+#endif
     }
+}
+
+namespace
+{
+    const int TEST_RATE = 48000;        // one buffer = one second, so SamplesPlayed % TEST_RATE is the time of the click
+    const int TEST_FLASH_MS = 100;
+}
+
+void FFPlayer::SyncTest( bool on )
+{
+    if( !m_xaudio || on == ( m_testVoice != NULL ) )
+        return;
+    if( !on )
+    {
+        m_testVoice->DestroyVoice();    // stops it and drops its queued buffers
+        m_testVoice = NULL;
+        return;
+    }
+    WAVEFORMATEX wf;
+    ZeroMemory( &wf, sizeof( wf ) );
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 1;
+    wf.nSamplesPerSec = TEST_RATE;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 2;
+    wf.nAvgBytesPerSec = TEST_RATE * 2;
+    if( FAILED( m_xaudio->CreateSourceVoice( &m_testVoice, &wf, 0, 2.0f ) ) )
+    {
+        m_testVoice = NULL;
+        return;
+    }
+    if( !m_testPcm )
+    {
+        m_testPcm = new short[TEST_RATE];
+        ZeroMemory( m_testPcm, TEST_RATE * sizeof( short ) );
+        for( int i = 0; i < TEST_RATE / 50; ++i )
+            m_testPcm[i] = (short)( 20000.0f * sinf( 6.2831853f * 1000.0f * i / TEST_RATE ) );
+    }
+    m_testVoice->Start( 0 );
+    SyncFlash();        // fills the queue
+}
+
+// True while the picture of the click should be on screen: the click plays at sample 0 of each second, the
+// picture comes the audio delay later (earlier when negative), the same rule Clock() applies to a film.
+bool FFPlayer::SyncFlash()
+{
+    if( !m_testVoice )
+        return false;
+    XAUDIO2_VOICE_STATE st;
+    m_testVoice->GetState( &st );
+    for( UINT32 queued = st.BuffersQueued; queued < 3; ++queued )
+    {
+        XAUDIO2_BUFFER b;
+        ZeroMemory( &b, sizeof( b ) );
+        b.AudioBytes = TEST_RATE * sizeof( short );
+        b.pAudioData = (const BYTE*)m_testPcm;
+        m_testVoice->SubmitSourceBuffer( &b );
+    }
+    long phase = (long)( st.SamplesPlayed % TEST_RATE ) - m_audioDelayMs * ( TEST_RATE / 1000 );
+    phase = ( phase % TEST_RATE + TEST_RATE ) % TEST_RATE;
+    return phase < TEST_FLASH_MS * ( TEST_RATE / 1000 );
 }
 
 void FFPlayer::TogglePause()
@@ -1026,6 +1369,13 @@ void FFPlayer::TogglePause()
     if( !m_active || !m_opened )
         return;
     m_paused = !m_paused;
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        XavPause( m_paused );
+        return;
+    }
+#endif
     if( m_voice )
     {
         if( m_paused )
@@ -1055,6 +1405,13 @@ void FFPlayer::SeekAbsolute( double seconds )
         target = 0;
     if( m_duration > 0 && target > m_duration - m_timeOffset - 5 )
         target = m_duration - m_timeOffset - 5;
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        XavSeek( target );
+        return;
+    }
+#endif
     m_seekTarget = target;
     InterlockedExchange( &m_seekRequest, 1 );
     WakeAll();
@@ -1109,8 +1466,21 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
 {
     if( !m_active )
         return;
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        XavRender( screen );
+        return;
+    }
+#endif
 
     double clock = Clock();
+#ifdef GPUPLAYER
+    if( m_g )
+        GpuSelect( clock );
+    else
+#endif
+    {
     EnterCriticalSection( &m_lock );
     int pick = -1;
     for( int i = 0; i < FRAME_COUNT; ++i )
@@ -1142,6 +1512,7 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     LeaveCriticalSection( &m_lock );
     if( pick >= 0 )
         SetEvent( m_frameFree );
+    }
 
     if( !m_haveFrame )
         return;
@@ -1181,12 +1552,30 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     m_device->SetPixelShaderConstantF( 3, levels, 1 );
     for( int i = 0; i < 3; ++i )
     {
-        m_device->SetTexture( i, m_tex[i] );
+        IDirect3DBaseTexture9* tex = m_tex[i];
+#ifdef GPUPLAYER
+        if( m_g )
+            tex = &m_g->tex[i];
+#endif
+        m_device->SetTexture( i, tex );
         m_device->SetSamplerState( i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP );
         m_device->SetSamplerState( i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP );
     }
+#ifdef GPUPLAYER
+    if( m_g )
+    {
+        // The decoder's planes are padded (2048 x 1088 for 1920 x 1080): show only the visible part.
+        const GpuH264::Frame& c = m_g->cur;
+        float u0 = (float)c.cropX / c.pitchY, u1 = (float)( c.cropX + c.showW ) / c.pitchY;
+        float v0 = (float)c.cropY / c.heightY, v1 = (float)( c.cropY + c.showH ) / c.heightY;
+        quad[0].u = quad[2].u = u0;
+        quad[1].u = quad[3].u = u1;
+        quad[0].v = quad[1].v = v0;
+        quad[2].v = quad[3].v = v1;
+    }
+#endif
     m_device->SetRenderState( D3DRS_ALPHABLENDENABLE, FALSE );
     m_device->SetRenderState( D3DRS_ZENABLE, FALSE );
     m_device->SetRenderState( D3DRS_CULLMODE, D3DCULL_NONE );
@@ -1226,6 +1615,38 @@ std::wstring FFPlayer::MediaInfo() const
     return m_info + via;
 }
 
+std::wstring FFPlayer::DecodeInfo() const
+{
+    int w = m_videoW, h = m_videoH;
+    const wchar_t* gpu = NULL;
+#ifdef GPUPLAYER
+    if( m_x )
+    {
+        w = m_haveFrame ? m_frameW : 0;     // XAV reports its size with the first picture
+        h = m_haveFrame ? m_frameH : 0;
+        gpu = L"GPU, XAV";
+    }
+    else if( m_g )
+        gpu = L"GPU";
+#endif
+    if( w <= 0 || h <= 0 )
+        return L"";
+    // Widescreen films by width, so 1920x800 counts as 1080p and 1280x534 as 720p.
+    wchar_t res[16], buf[48];
+    if( w > 1920 || h > 1088 )
+        swprintf_s( res, L"%dx%d", w, h );
+    else
+    {
+        bool wide = w * 9 >= h * 16 - 16;     // 16:9 or wider (1920x1088 counts too)
+        swprintf_s( res, L"%dp", wide && w > 1280 ? 1080 : wide && w >= 1200 ? 720 : h );
+    }
+    if( gpu )
+        swprintf_s( buf, L"%s (%s)", res, gpu );
+    else
+        swprintf_s( buf, L"%s (CPU, %d threads)", res, m_decodeThreads );
+    return buf;
+}
+
 void FFPlayer::GetStats( Stats& s )
 {
     s.decoded = m_decoded;
@@ -1245,7 +1666,17 @@ void FFPlayer::GetStats( Stats& s )
     {
         XAUDIO2_VOICE_STATE st;
         m_voice->GetState( &st );
-        s.audioBufferedMs = (int)st.BuffersQueued * 32;
+        s.audioBufferedMs = m_samplesSubmitted > st.SamplesPlayed ?
+                            (int)( ( m_samplesSubmitted - st.SamplesPlayed ) * 1000 / m_voiceRate ) : 0;
+    }
+    s.audioUnderruns = m_underruns;
+    s.audioGlitches = 0;
+    if( m_xaudio )
+    {
+        XAUDIO2_PERFORMANCE_DATA perf;
+        ZeroMemory( &perf, sizeof( perf ) );
+        m_xaudio->GetPerformanceData( &perf );
+        s.audioGlitches = perf.GlitchesSinceEngineStarted;
     }
 }
 //--------------------------------------------------------------------------------------
@@ -1262,11 +1693,15 @@ void FFPlayer::AddSubtitle( FgPacket* pkt )
     cue.end = start + duration;
     cue.text = text;
     EnterCriticalSection( &m_lock );
-    // After a seek the same packets come again; keep each line once, in time order.
+    // After a seek the same packets come again; keep each line once, in time order. Two different lines
+    // can start together (ASS: dialogue and a sign), so only the same time and text is a repeat.
     size_t i = m_cues.size();
     while( i > 0 && m_cues[i - 1].start > start )
         --i;
-    if( i == 0 || m_cues[i - 1].start != start )
+    bool repeat = false;
+    for( size_t k = i; k > 0 && m_cues[k - 1].start == start && !repeat; --k )
+        repeat = m_cues[k - 1].text == cue.text;
+    if( !repeat )
         m_cues.insert( m_cues.begin() + i, cue );
     LeaveCriticalSection( &m_lock );
 }
@@ -1308,4 +1743,23 @@ std::string FFPlayer::SubtitleAt( double seconds )
         }
     LeaveCriticalSection( &m_lock );
     return out;
+}
+
+#ifdef GPUPLAYER
+#include "FFPlayerGpu.inc"
+#include "FFPlayerXav.inc"
+#endif
+
+std::wstring FFPlayer::SpeakerInfo()
+{
+    XAUDIOSPEAKERCONFIG c = 0;
+    if( FAILED( XAudioGetSpeakerConfig( &c ) ) )
+        return L"unknown";
+    DWORD digital = c & XAUDIOSPEAKERCONFIG_DIGITAL_MASK;
+    std::wstring s = digital == XAUDIOSPEAKERCONFIG_DIGITAL_DOLBYDIGITAL ? L"Dolby Digital 5.1" :
+                     digital == XAUDIOSPEAKERCONFIG_DIGITAL_WMAPRO ? L"Dolby Digital 5.1 + WMA Pro" : L"digital stereo";
+    DWORD analog = c & XAUDIOSPEAKERCONFIG_ANALOG_MASK;
+    s += analog == XAUDIOSPEAKERCONFIG_ANALOG_SURROUND ? L", analog surround" :
+         analog == XAUDIOSPEAKERCONFIG_ANALOG_MONO ? L", analog mono" : L", analog stereo";
+    return s;
 }

@@ -214,7 +214,8 @@ void Updater::Render( Font& font, Font& title, float width )
             std::wstring l = g_notes.substr( at, nl == std::wstring::npos ? std::wstring::npos : nl - at );
             at = nl == std::wstring::npos ? g_notes.size() : nl + 1;
             if( l.compare( 0, 2, L"- " ) == 0 || l.compare( 0, 2, L"* " ) == 0 ) l = L"\x2022 " + l.substr( 2 );
-            while( !l.empty() && ( l[0] == L'#' ) ) l.erase( 0, 1 );
+            bool heading = !l.empty() && l[0] == L'#';          // "## ..." lines stand out in orange
+            while( !l.empty() && ( l[0] == L'#' || ( heading && l[0] == L' ' ) ) ) l.erase( 0, 1 );
             // Wrapped at spaces to the box's width; wrapped lines are indented under a bullet.
             const float boxW = width * 0.8f;
             std::wstring rest = l, indent = l.compare( 0, 2, L"\x2022 " ) == 0 ? L"   " : L"";
@@ -227,7 +228,7 @@ void Updater::Render( Font& font, Font& title, float width )
                     cut = sp == std::wstring::npos || sp == 0 ? cut - 1 : sp;
                 }
                 if( cut == 0 ) cut = rest.size();
-                font.DrawText( cx - width * 0.4f, y, 0xffeeeeee, rest.substr( 0, cut ).c_str(), FONT_TRUNCATED, boxW );
+                font.DrawText( cx - width * 0.4f, y, heading ? 0xffe5a00d : 0xffeeeeee, rest.substr( 0, cut ).c_str(), FONT_TRUNCATED, boxW );
                 y += 30;
                 rest = cut < rest.size() ? indent + rest.substr( rest.find_first_not_of( L' ', cut ) == std::wstring::npos ? rest.size() : rest.find_first_not_of( L' ', cut ) ) : L"";
                 ++n;

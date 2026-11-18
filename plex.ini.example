@@ -8,8 +8,12 @@ connection=auto
 # Server name to use if the account has several (empty = the first one you own).
 servername=
 
-# Playback (defaults shown). Direct play needs H.264/MPEG-4 at most 'directmax' tall and at most
-# 'kbps'; anything else is converted by Plex to 'quality' at 'kbps'.
+# A Plex server on your home network that lets this console in without signing in (Plex: Settings > Network >
+# "List of IP addresses and networks that are allowed without auth"): no plex.tv sign-in needed.
+#server=http://192.168.1.10:32400
+
+# Playback (defaults shown). H.264 up to 1080p30 / 720p60 plays directly on the GPU; other files are played
+# directly when at most 'directmax' tall and 'kbps', anything else is converted by Plex to 'quality' at 'kbps'.
 #threads=4
 #directmax=720
 #quality=720

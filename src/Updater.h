@@ -5,7 +5,7 @@
 class Font;
 
 // This build's version, compared with the newest release on GitHub (HG-ERIK/multiplex360).
-#define MULTIPLEX_VERSION "0.4"
+#define MULTIPLEX_VERSION "0.5"
 
 // Updates from the newest GitHub release: at start it looks for a newer version in the background; if
 // there is one it asks (with the release notes), then downloads that release's default.xex next to the

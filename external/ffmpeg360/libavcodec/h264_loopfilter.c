@@ -100,6 +100,11 @@ static const uint8_t tc0_table[52*3][4] = {
     {-1,13,17,25 }, {-1,13,17,25 }, {-1,13,17,25 }, {-1,13,17,25 },
 };
 
+/* Test hook (own-decoder experiments): called for every luma/chroma edge that is filtered, with the final
+ * parameters. kind: 0 luma vertical edge, 1 luma horizontal, 2 chroma vertical, 3 chroma horizontal.
+ * tc is NULL for the strong (bS 4) filter. */
+void (*ff_h264_deblock_hook)(int kind, const uint8_t *pix, int alpha, int beta, const int8_t *tc) = NULL;
+
 static void av_always_inline filter_mb_edgev( uint8_t *pix, int stride, int16_t bS[4], unsigned int qp, H264Context *h) {
     const int bit_depth = h->sps.bit_depth_luma;
     const int qp_bd_offset = 6*(bit_depth-8);
@@ -114,8 +119,10 @@ static void av_always_inline filter_mb_edgev( uint8_t *pix, int stride, int16_t 
         tc[1] = tc0_table[index_a][bS[1]] << (bit_depth-8);
         tc[2] = tc0_table[index_a][bS[2]] << (bit_depth-8);
         tc[3] = tc0_table[index_a][bS[3]] << (bit_depth-8);
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, tc);
         h->h264dsp.h264_h_loop_filter_luma(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, NULL);
         h->h264dsp.h264_h_loop_filter_luma_intra(pix, stride, alpha, beta);
     }
 }
@@ -133,8 +140,10 @@ static void av_always_inline filter_mb_edgecv( uint8_t *pix, int stride, int16_t
         tc[1] = (tc0_table[index_a][bS[1]] << (bit_depth-8))+1;
         tc[2] = (tc0_table[index_a][bS[2]] << (bit_depth-8))+1;
         tc[3] = (tc0_table[index_a][bS[3]] << (bit_depth-8))+1;
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, tc);
         h->h264dsp.h264_h_loop_filter_chroma(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, NULL);
         h->h264dsp.h264_h_loop_filter_chroma_intra(pix, stride, alpha, beta);
     }
 }
@@ -292,8 +301,10 @@ static void av_always_inline filter_mb_edgeh( uint8_t *pix, int stride, int16_t 
         tc[1] = tc0_table[index_a][bS[1]] << (bit_depth-8);
         tc[2] = tc0_table[index_a][bS[2]] << (bit_depth-8);
         tc[3] = tc0_table[index_a][bS[3]] << (bit_depth-8);
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, tc);
         h->h264dsp.h264_v_loop_filter_luma(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, NULL);
         h->h264dsp.h264_v_loop_filter_luma_intra(pix, stride, alpha, beta);
     }
 }
@@ -312,8 +323,10 @@ static void av_always_inline filter_mb_edgech( uint8_t *pix, int stride, int16_t
         tc[1] = (tc0_table[index_a][bS[1]] << (bit_depth-8))+1;
         tc[2] = (tc0_table[index_a][bS[2]] << (bit_depth-8))+1;
         tc[3] = (tc0_table[index_a][bS[3]] << (bit_depth-8))+1;
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, tc);
         h->h264dsp.h264_v_loop_filter_chroma(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, NULL);
         h->h264dsp.h264_v_loop_filter_chroma_intra(pix, stride, alpha, beta);
     }
 }

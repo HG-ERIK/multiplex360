@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <ctype.h>
+#include <wctype.h>
 #include "PlexApi.h"
 #include "Http.h"
 #include "PlexTv.h"
@@ -89,8 +91,9 @@ namespace
         it.index = IAttr( a, "index" );
         it.parentIndex = IAttr( a, "parentIndex" );
         it.rating = (float)atof( Attr( a, "rating" ).c_str() );
-        if( it.rating == 0 )
-            it.rating = (float)atof( Attr( a, "audienceRating" ).c_str() );
+        it.audienceRating = (float)atof( Attr( a, "audienceRating" ).c_str() );
+        it.ratingImage = Attr( a, "ratingImage" );
+        it.audienceRatingImage = Attr( a, "audienceRatingImage" );
         it.browsable = browsable;
         // Episodes in "Continue Watching" lists: show the show's name as the title.
         it.subtitle = Subtitle( it );
@@ -115,6 +118,11 @@ namespace
 
 std::string Plex::Client::Headers() const
 {
+    // No token (plex.ini server=, the console is allowed without auth): send no token header at all. An
+    // empty one makes the server treat the request as token-signed, and its own follow-up request for a
+    // direct play session then fails (401 inside, 503 to us; seen in the server log 2026-11-11).
+    if( m_token.empty() )
+        return PlexTv::ClientHeaders( m_clientId );
     return PlexTv::ClientHeaders( m_clientId ) + "X-Plex-Token: " + m_token + "\r\n";
 }
 
@@ -263,7 +271,47 @@ bool Plex::Client::Hubs( std::vector<Hub>& hubs, std::string& error )
 
 Plex::Result Plex::Client::Details( const std::string& ratingKey )
 {
-    return Browse( "/library/metadata/" + ratingKey );
+    std::string xml;
+    std::string path = "/library/metadata/" + ratingKey;
+    Result r = Fetch( path + "?includeReviews=1", xml );
+    if( !r.ok )
+        return r;
+    AddAllItems( xml, path, r.items );
+    r.total = (int)r.items.size();
+    if( r.items.empty() )
+        return r;
+    Item& it = r.items[0];
+
+    // Format of the first version: "1080p H.264", "4K HEVC".
+    Xml::Attributes media = Xml::FindFirst( xml, "Media" );
+    std::string res = Attr( media, "videoResolution" ), codec = Attr( media, "videoCodec" );
+    if( !res.empty() || !codec.empty() )
+    {
+        std::wstring f = res == "4k" ? L"4K" : res == "sd" ? L"SD" : !res.empty() && isdigit( (unsigned char)res[0] ) ?
+                         Xml::Utf8ToWide( res ) + L"p" : Xml::Utf8ToWide( res );
+        std::wstring c = codec == "h264" ? L"H.264" : codec == "hevc" ? L"HEVC" : codec == "mpeg4" ? L"MPEG-4" :
+                         codec == "vc1" ? L"VC-1" : codec == "mpeg2video" ? L"MPEG-2" : codec == "av1" ? L"AV1" : Xml::Utf8ToWide( codec );
+        for( size_t i = 0; codec != "h264" && i < c.size(); ++i )
+            c[i] = towupper( c[i] );
+        it.format = f + ( f.empty() || c.empty() ? L"" : L" " ) + c;
+    }
+
+    std::vector<Xml::Attributes> reviews = Xml::FindElements( xml, "Review" );
+    for( size_t i = 0; i < reviews.size(); ++i )
+    {
+        Review rv;
+        rv.author = WAttr( reviews[i], "tag" );
+        rv.source = WAttr( reviews[i], "source" );
+        rv.text = WAttr( reviews[i], "text" );
+        std::string img = Attr( reviews[i], "image" );
+        rv.verdict = img.find( "fresh" ) != std::string::npos ? 1 : img.find( "rotten" ) != std::string::npos ? -1 : 0;
+        if( !rv.text.empty() )
+            it.reviews.push_back( rv );
+    }
+    Log::Write( "Details %s: %u reviews, format %ls, ratings %.1f %s / %.1f %s", ratingKey.c_str(),
+                (unsigned)it.reviews.size(), it.format.c_str(), it.rating, it.ratingImage.c_str(), it.audienceRating,
+                it.audienceRatingImage.c_str() );
+    return r;
 }
 
 Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
@@ -271,6 +319,13 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     Media m;
     std::string xml;
     Result r = Fetch( key, xml );
+    if( !r.ok )
+    {
+        // The server once took over 10 s to answer for a film (2026-11-11); the second try was instant.
+        Log::Write( "Item details failed (%s), trying once more", r.error.c_str() );
+        xml.clear();
+        r = Fetch( key, xml );
+    }
     if( !r.ok )
     {
         m.error = r.error;
@@ -291,6 +346,12 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         Xml::Attributes a = Xml::FindFirst( b, "Media" );
         int h = IAttr( a, "height" ), kbps = IAttr( a, "bitrate" );
         bool fits = Attr( a, "videoCodec" ) == "h264" && h > 0 && h <= maxHeight;
+#ifdef GPUPLAYER
+        // GPU build: 10-bit and 4:2:2/4:4:4 H.264 don't decode on the GPU, so a 720p 8-bit version wins.
+        std::string profile = Attr( a, "videoProfile" );
+        if( profile.find( "10" ) != std::string::npos || profile.find( "4:" ) != std::string::npos )
+            fits = false;
+#endif
         int score = ( fits ? 1 << 30 : 0 ) + ( ( h < 4096 ? h : 4095 ) << 15 ) + ( kbps < 0x7FFF ? kbps : 0x7FFF );
         if( score > bestScore )
         {
@@ -317,7 +378,9 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     m.hasPreviews = Attr( part, "indexes" ).find( "sd" ) != std::string::npos;
     m.container = Attr( media, "container" );
     m.videoCodec = Attr( media, "videoCodec" );
+    m.videoProfile = Attr( media, "videoProfile" );
     m.audioCodec = Attr( media, "audioCodec" );
+    m.frameRate = Attr( media, "videoFrameRate" );
     m.width = IAttr( media, "width" );
     m.height = IAttr( media, "height" );
     m.bitrate = IAttr( media, "bitrate" );
@@ -334,6 +397,7 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         s.index = Attr( streams[i], "index" ).empty() ? -1 : IAttr( streams[i], "index" );
         s.channels = IAttr( streams[i], "channels" );
         s.codec = Attr( streams[i], "codec" );
+        s.key = Attr( streams[i], "key" );
         s.language = Attr( streams[i], "languageCode" );
         s.shortTitle = WAttr( streams[i], "displayTitle" );
         s.title = WAttr( streams[i], "extendedDisplayTitle" );
@@ -348,8 +412,8 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         m.error = "This item has no playable file";
         return m;
     }
-    Log::Write( "Media %s: %s %s/%s %dx%d, %u tracks", key.c_str(), m.container.c_str(), m.videoCodec.c_str(),
-                m.audioCodec.c_str(), m.width, m.height, (unsigned)m.streams.size() );
+    Log::Write( "Media %s: %s %s/%s %dx%d %s, %u tracks", key.c_str(), m.container.c_str(), m.videoCodec.c_str(),
+                m.audioCodec.c_str(), m.width, m.height, m.frameRate.c_str(), (unsigned)m.streams.size() );
     m.ok = true;
     return m;
 }
@@ -394,11 +458,11 @@ std::string Plex::Client::TranscodeUrl( const std::string& key, double offsetSec
 
 std::string Plex::Client::TranscodeHeaders() const
 {
-    // What this client can decode: H.264 video, AAC/AC3 in stereo, in Matroska.
+    // What this client can decode: H.264 video, AAC/AC3 up to 5.1, in Matroska.
     return Headers() +
            "X-Plex-Client-Profile-Extra: add-transcode-target(type=videoProfile&context=streaming"
            "&protocol=http&container=mkv&videoCodec=h264&audioCodec=aac,ac3)"
-           "+add-limitation(scope=videoAudioCodec&scopeName=*&type=upperBound&name=audio.channels&value=2)\r\n";
+           "+add-limitation(scope=videoAudioCodec&scopeName=*&type=upperBound&name=audio.channels&value=6)\r\n";
 }
 
 void Plex::Client::StopTranscode( const std::string& session )

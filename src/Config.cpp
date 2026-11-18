@@ -44,6 +44,7 @@ void Config::Load( const char* path )
     if( !v["connection"].empty() )
         connection = v["connection"];
     serverName = v["servername"];
+    serverUrl = v["server"];
     autoplay = v["autoplay"];
     logTo = v["logto"];
     updateFrom = v["updatefrom"];

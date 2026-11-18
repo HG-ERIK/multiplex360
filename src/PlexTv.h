@@ -11,10 +11,12 @@ namespace PlexTv
     struct Pin
     {
         std::string id;
-        std::string code;   // 4 characters, entered at plex.tv/link
+        std::string code;   // 4 characters, entered at plex.tv/link (a strong pin: a long code for AuthUrl)
     };
 
-    bool CreatePin( const std::string& clientId, Pin& pin, std::string& error );
+    bool CreatePin( const std::string& clientId, Pin& pin, std::string& error, bool strong = false );
+    // For a strong pin: the plex.tv page where the user only signs in and approves (shown as a QR code).
+    std::string AuthUrl( const std::string& clientId, const Pin& pin );
 
     enum PinState { PIN_WAITING, PIN_LINKED, PIN_FAILED };
     PinState CheckPin( const std::string& clientId, const Pin& pin, std::string& token, std::string& error );

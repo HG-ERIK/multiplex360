@@ -696,7 +696,7 @@ typedef struct AVChapter {
 } AVChapter;
 
 #if FF_API_MAX_STREAMS
-#define MAX_STREAMS 20
+#define MAX_STREAMS 128 /* Multiplex 360: was 20; MKVs with 30-43 audio/subtitle tracks failed to open */
 #endif
 
 /**

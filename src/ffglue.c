@@ -294,6 +294,11 @@ static double TsToSeconds( FgMedia* m, int streamIndex, int64_t ts )
     return ts * av_q2d( m->fmt->streams[streamIndex]->time_base );
 }
 
+int fg_packet_has_time( FgPacket* p )
+{
+    return p->pkt.pts != AV_NOPTS_VALUE || p->pkt.dts != AV_NOPTS_VALUE;
+}
+
 double fg_packet_time( FgMedia* m, FgPacket* p )
 {
     int64_t ts = p->pkt.pts != AV_NOPTS_VALUE ? p->pkt.pts : p->pkt.dts;
@@ -382,6 +387,29 @@ int fg_decode_audio( FgMedia* m, FgPacket* p, short* pcm, int pcmBytes, double* 
         used = avcodec_decode_audio3( m->actx, (int16_t*)( (char*)pcm + written ), &outSize, &pkt );
         if( used < 0 )
             return written > 0 ? written : -1;
+        /* The player takes 16-bit samples. 24-bit FLAC, TrueHD and PCM come as left-aligned 32-bit, a float
+           build would give floats: convert in place (each output is at or before its input). */
+        if( m->actx->sample_fmt == AV_SAMPLE_FMT_S32 || m->actx->sample_fmt == AV_SAMPLE_FMT_FLT )
+        {
+            short* dst = (short*)( (char*)pcm + written );
+            int i, n = outSize / 4;
+            if( m->actx->sample_fmt == AV_SAMPLE_FMT_S32 )
+            {
+                const int32_t* src = (const int32_t*)dst;
+                for( i = 0; i < n; ++i )
+                    dst[i] = (short)( src[i] >> 16 );
+            }
+            else
+            {
+                const float* src = (const float*)dst;
+                for( i = 0; i < n; ++i )
+                {
+                    float f = src[i] * 32767.0f;
+                    dst[i] = (short)( f > 32767.0f ? 32767 : f < -32768.0f ? -32768 : f );
+                }
+            }
+            outSize = n * 2;
+        }
         written += outSize;
         pkt.data += used;
         pkt.size -= used;
@@ -535,4 +563,106 @@ int fg_subtitle( FgMedia* m, FgPacket* p, char* text, int size, double* start, d
     *start = TsToSeconds( m, p->pkt.stream_index, p->pkt.pts != AV_NOPTS_VALUE ? p->pkt.pts : p->pkt.dts );
     *duration = dur > 0 ? dur * av_q2d( st->time_base ) : 3.0;
     return *start >= 0;
+}
+
+/* Video packet as Annex B bytes for a hardware decoder: start codes instead of length prefixes,
+   SPS/PPS (from the avcC extradata) before every keyframe, and an access unit delimiter in front.
+   The buffer is reused by the next call (one reader thread). Returns 0 on success. */
+int fg_packet_annexb( FgMedia* m, FgPacket* p, unsigned char** out, int* outSize, int withHeaders )
+{
+    static unsigned char* buf;
+    static int cap;
+    static const unsigned char sc[4] = { 0, 0, 0, 1 };
+    AVPacket* k;
+    const unsigned char* ex;
+    int exn, need, n = 0, i;
+
+    if( !m || !m->vctx || !p )
+        return -1;
+    k = &p->pkt;
+    if( k->stream_index != m->videoIndex || !k->data || k->size <= 0 )
+        return -1;
+    ex = m->vctx->extradata;
+    exn = m->vctx->extradata_size;
+    need = k->size * 2 + exn + 64;
+    if( need > cap )
+    {
+        free( buf );
+        buf = (unsigned char*)malloc( need );
+        cap = buf ? need : 0;
+        if( !buf )
+            return -1;
+    }
+    memcpy( buf, sc, 4 );
+    buf[4] = 9;
+    buf[5] = 0xF0;
+    n = 6;
+    if( ex && exn > 7 && ex[0] == 1 )
+    {
+        int lenSize = ( ex[4] & 3 ) + 1;
+        const unsigned char* d = k->data;
+        int pos = 0;
+        if( withHeaders && ( k->flags & AV_PKT_FLAG_KEY ) )
+        {
+            int at = 6, cnt = ex[5] & 31, pass;
+            for( pass = 0; pass < 2; ++pass )
+            {
+                for( i = 0; i < cnt && at + 2 <= exn; ++i )
+                {
+                    int len = ( ex[at] << 8 ) | ex[at + 1];
+                    at += 2;
+                    if( at + len > exn )
+                        break;
+                    memcpy( buf + n, sc, 4 );
+                    n += 4;
+                    memcpy( buf + n, ex + at, len );
+                    n += len;
+                    at += len;
+                }
+                if( pass == 0 )
+                {
+                    if( at >= exn )
+                        break;
+                    cnt = ex[at++];
+                }
+            }
+        }
+        while( pos + lenSize <= k->size )
+        {
+            int len = 0;
+            for( i = 0; i < lenSize; ++i )
+                len = ( len << 8 ) | d[pos + i];
+            pos += lenSize;
+            if( len <= 0 || pos + len > k->size )
+                break;
+            if( ( d[pos] & 31 ) != 9 )
+            {
+                memcpy( buf + n, sc, 4 );
+                n += 4;
+                memcpy( buf + n, d + pos, len );
+                n += len;
+            }
+            pos += len;
+        }
+    }
+    else
+    {
+        const unsigned char* d = k->data;
+        int s = k->size;
+        if( s > 6 && d[0] == 0 && d[1] == 0 && d[2] == 1 && ( d[3] & 31 ) == 9 )
+        {
+            d += 5;
+            s -= 5;
+        }
+        else if( s > 6 && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 1 && ( d[4] & 31 ) == 9 )
+        {
+            d += 6;
+            s -= 6;
+        }
+        memcpy( buf + n, d, s );
+        n += s;
+    }
+    *out = buf;
+    *outSize = n;
+    return 0;
 }

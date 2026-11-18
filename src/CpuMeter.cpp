@@ -1,6 +1,7 @@
 #include "CpuMeter.h"
+#include "Guard.h"
 
-CpuMeter::CpuMeter() : m_running( 0 )
+CpuMeter::CpuMeter() : m_running( 0 ), m_gpu( -1 ), m_probe( NULL )
 {
     for( int i = 0; i < THREADS; ++i )
     {
@@ -23,7 +24,7 @@ void CpuMeter::Start()
     {
         m_slots[i].owner = this;
         m_slots[i].index = i;
-        m_threads[i] = CreateThread( NULL, 16 * 1024, Spin, &m_slots[i], CREATE_SUSPENDED, NULL );
+        m_threads[i] = Guard_CreateThread( 16 * 1024, Spin, &m_slots[i], CREATE_SUSPENDED );
         XSetThreadProcessor( m_threads[i], i );
         SetThreadPriority( m_threads[i], THREAD_PRIORITY_IDLE );
         ResumeThread( m_threads[i] );
@@ -45,12 +46,14 @@ void CpuMeter::Stop()
         }
         m_busy[i] = 0;
     }
+    m_gpu = -1;
 }
 
 DWORD WINAPI CpuMeter::Spin( LPVOID p )
 {
     Slot* slot = (Slot*)p;
     CpuMeter* self = slot->owner;
+    GpuProbe probe = slot->index == GPU_SLOT ? self->m_probe : NULL;
     LARGE_INTEGER freq, start, last, now;
     QueryPerformanceFrequency( &freq );
     // A gap longer than this between our own timestamps means someone else ran.
@@ -59,20 +62,35 @@ DWORD WINAPI CpuMeter::Spin( LPVOID p )
 
     QueryPerformanceCounter( &start );
     last = start;
-    LONGLONG idle = 0;
+    LONGLONG idle = 0, gpuBusy = 0;
+    int gpuState = -1;
+    bool gpuSeen = false;
     while( self->m_running )
     {
         QueryPerformanceCounter( &now );
         LONGLONG d = now.QuadPart - last.QuadPart;
         if( d < gap )
             idle += d;
+        // The GPU state since the last sample counts as unchanged (also across gaps where others ran).
+        if( gpuState > 0 )
+            gpuBusy += d;
+        if( probe )
+        {
+            gpuState = probe();
+            if( gpuState >= 0 )
+                gpuSeen = true;
+        }
         last = now;
         if( now.QuadPart - start.QuadPart >= window )
         {
-            float busy = 1.0f - (float)idle / (float)( now.QuadPart - start.QuadPart );
+            float span = (float)( now.QuadPart - start.QuadPart );
+            float busy = 1.0f - (float)idle / span;
             self->m_busy[slot->index] = busy < 0 ? 0 : ( busy > 1 ? 1 : busy );
+            if( probe )
+                self->m_gpu = gpuSeen ? (float)gpuBusy / span : -1;
             start = now;
-            idle = 0;
+            idle = gpuBusy = 0;
+            gpuSeen = false;
         }
     }
     return 0;

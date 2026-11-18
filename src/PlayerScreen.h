@@ -24,7 +24,10 @@ struct MenuPage
     std::vector<MenuEntry> entries;
     bool                   slider;
     int                    value, minValue, maxValue;
-    MenuPage() : slider( false ), value( 0 ), minValue( 0 ), maxValue( 1 ) {}
+    bool                   syncTest;    // this slider is the audio delay: the screen runs the click and flash test
+    int                    scale;       // the number shown is value * scale ...
+    const wchar_t*         unit;        // ... followed by this ("" = none)
+    MenuPage() : slider( false ), value( 0 ), minValue( 0 ), maxValue( 1 ), syncTest( false ), scale( 1 ), unit( L"" ) {}
 };
 
 // Where a menu action leads.
@@ -99,6 +102,7 @@ private:
     DWORD       m_holdStart, m_holdLastTick;
 
     bool        m_menuOpen;
+    bool        m_syncOn, m_syncPaused;     // audio delay test running / the film was paused for it
     int         m_menuPage, m_menuSel;
 
     DWORD       m_statsTick;

@@ -122,6 +122,23 @@ void Draw::Image( IDirect3DTexture9* tex, float x0, float y0, float x1, float y1
     g_device->SetPixelShader( NULL );
 }
 
+IDirect3DTexture9* Draw::Texture( int w, int h, const DWORD* argb )
+{
+    IDirect3DTexture9* tex = NULL;
+    if( !g_device || FAILED( g_device->CreateTexture( w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT, &tex, NULL ) ) )
+        return NULL;
+    D3DLOCKED_RECT lr;
+    if( FAILED( tex->LockRect( 0, &lr, NULL, 0 ) ) )
+    {
+        tex->Release();
+        return NULL;
+    }
+    for( int y = 0; y < h; ++y )
+        memcpy( (BYTE*)lr.pBits + y * lr.Pitch, argb + y * w, w * 4 );     // memcpy: never XMemCpy into textures
+    tex->UnlockRect( 0 );
+    return tex;
+}
+
 void Draw::Frame( float x0, float y0, float x1, float y1, float k, DWORD color )
 {
     Rect( x0, y0, x1, y0 + k, color );

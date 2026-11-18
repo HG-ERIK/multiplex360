@@ -27,7 +27,15 @@ namespace
         "}\n";
     const char* PS =
         "sampler2D glyphs : register( s0 );\n"
-        "float4 main( float2 uv : TEXCOORD0, float4 color : COLOR0 ) : COLOR { return tex2D( glyphs, uv ) * color; }\n";
+        "float4 noShadow : register( c0 );\n"
+        // The glyphs carry a baked black drop shadow (white letter, black shadow). Dark text drops it: there the
+        // shadow only smeared the letters (black on the orange buttons, 2026-11-14). The letter's own texels are
+        // white, the shadow's black, so the red channel tells them apart.
+        "float4 main( float2 uv : TEXCOORD0, float4 color : COLOR0 ) : COLOR {\n"
+        "  float4 t = tex2D( glyphs, uv );\n"
+        "  float dark = dot( color.rgb, float3( 0.3, 0.59, 0.11 ) ) < 0.35 || noShadow.x > 0 ? 1 : 0;\n"
+        "  return float4( t.rgb * color.rgb, t.a * color.a * lerp( 1, t.r, dark ) );\n"
+        "}\n";
 
     struct Vertex
     {
@@ -72,8 +80,9 @@ void Font::Startup( IDirect3DDevice9* device )
     XVIDEO_MODE video;
     XGetVideoMode( &video );
     g_squeeze = 1.0f;                       // the layout itself is 4:3-shaped there (ScreenWidth)
-    Log::Write( "Video mode: %ux%u, %s, %s", video.dwDisplayWidth, video.dwDisplayHeight,
-                video.fIsWideScreen ? "widescreen" : "normal (4:3)", video.fIsHiDef ? "HD" : "SD" );
+    Log::Write( "Video mode: %ux%u, %s, %s, %.2f Hz%s", video.dwDisplayWidth, video.dwDisplayHeight,
+                video.fIsWideScreen ? "widescreen" : "normal (4:3)", video.fIsHiDef ? "HD" : "SD",
+                video.RefreshRate, video.fIsInterlaced ? " interlaced" : "" );
     D3DDISPLAYMODE mode;
     if( SUCCEEDED( device->GetDisplayMode( 0, &mode ) ) && mode.Width > 0 )
     {
@@ -96,7 +105,7 @@ void Font::Startup( IDirect3DDevice9* device )
 
 Font::Font()
     : m_texture( NULL ), m_glyphs( NULL ), m_translator( NULL ), m_maxChar( 0 ), m_cellHeight( 0 ), m_lineAdvance( 0 ),
-      m_texW( 1 ), m_texH( 1 ), m_scaleX( g_squeeze ), m_scaleY( 1 ), m_beginCount( 0 )
+      m_texW( 1 ), m_texH( 1 ), m_scaleX( g_squeeze ), m_scaleY( 1 ), m_noShadow( false ), m_beginCount( 0 )
 {
     SetWindow( 0, 0, (LONG)g_screenW, (LONG)g_screenH );
 }
@@ -218,6 +227,8 @@ void Font::Apply()
     g_device->SetVertexShader( g_vs );
     g_device->SetPixelShader( g_ps );
     g_device->SetVertexShaderConstantF( 0, scale, 1 );
+    float noShadow[4] = { m_noShadow ? 1.0f : 0.0f, 0, 0, 0 };
+    g_device->SetPixelShaderConstantF( 0, noShadow, 1 );
     g_device->SetTexture( 0, m_texture );
     g_device->SetSamplerState( 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR );
     g_device->SetSamplerState( 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR );

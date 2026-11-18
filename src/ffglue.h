@@ -72,6 +72,14 @@ void     fg_get_info( FgMedia* m, FgInfo* info );
 int      fg_read_packet( FgMedia* m, FgPacket** pkt );
 void     fg_free_packet( FgPacket* pkt );
 double   fg_packet_time( FgMedia* m, FgPacket* pkt );     /* seconds, <0 if unknown */
+/* 1 if the packet has a time. It can be negative: an MP4 cut between keyframes starts with frames
+   before 0 (its edit list) that are decoded only to reach the start. */
+int      fg_packet_has_time( FgPacket* pkt );
+
+/* Video packet converted to Annex B for the GPU decoder (see ffglue.c); buffer valid until the next call.
+   withHeaders: put SPS/PPS in front if it is a keyframe (only the first one: resending them makes the
+   system decoder reconfigure and free buffers we still show). */
+int      fg_packet_annexb( FgMedia* m, FgPacket* pkt, unsigned char** out, int* outSize, int withHeaders );
 
 /* 1 = picture produced, 0 = needs more data, <0 = error. */
 int      fg_decode_video( FgMedia* m, FgPacket* pkt, FgPicture* pic );

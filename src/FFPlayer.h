@@ -35,6 +35,10 @@ public:
 
     void Update();
     void TogglePause();
+    // Audio delay calibration (Options > Audio delay): a click once a second on a voice of its own, and
+    // SyncFlash() says when its picture belongs on screen with the delay set now.
+    void SyncTest( bool on );
+    bool SyncFlash();
     void SeekRelative( int seconds );
     void SeekAbsolute( double seconds );    // in displayed (movie) time
     bool IsPaused() const { return m_paused; }
@@ -52,13 +56,16 @@ public:
     {
         long    decoded, shown, dropped, catchups;
         int     videoPackets, audioPackets;
-        int     audioBufferedMs;
+        int     audioBufferedMs;     // sound queued on the voice (submitted minus played samples)
+        unsigned audioGlitches;      // XAudio2 dropouts since the engine started
+        long    audioUnderruns;      // the voice ran out of sound while playing (our queue was empty)
         __int64 bytesRead;
         int     width, height;
         bool    skippingB;
     };
     void         GetStats( Stats& s );
     std::wstring MediaInfo() const;     // "h264 1280x720 / aac  [direct play]"
+    std::wstring DecodeInfo() const;    // "1080p (GPU)", "576p (CPU, 4 threads)"; empty until a video is open
     bool         Failed() const { return !m_error.empty() && !m_active; }
     const std::string& Error() const { return m_error; }
     double       Position() const;
@@ -128,6 +135,7 @@ private:
     int                        m_texW, m_texH;
     bool                       m_haveFrame;     // textures hold a picture
     int                        m_frameW, m_frameH;
+    int                        m_videoW, m_videoH, m_decodeThreads;   // of the open file (FFmpeg's view)
     int                        m_frameColorspace, m_frameFullRange;
     float                      m_brightness;    // added to luma, for dark transfers (-0.1..0.2)
     int                        m_aspect;        // ASPECT_*
@@ -146,19 +154,76 @@ public:
     int    Aspect() const           { return m_aspect; }
 
     void   SetBrightness( float b ) { m_brightness = b; }
+    // Louder sound, 0..12 dB: gain on the voice plus a limiter on the output so peaks don't clip.
+    // Any thread; the audio thread applies it.
+    void   SetVolumeBoost( int db ) { m_boostDb = db; }
+    void   SetAudioDelay( int ms ) { m_audioDelayMs = ms; }   // pictures this much later than the sample clock (+) or earlier (-)
+    // The console's audio output setting (System Settings), for the stats overlay.
+    static std::wstring SpeakerInfo();
     float  Brightness() const       { return m_brightness; }
     std::wstring ColorInfo() const;
+
+#ifdef GPUPLAYER
+    // H.264 decoded on the GPU (src/GpuH264): used for files it can handle when wanted, else FFmpeg.
+    void   SetGpuWanted( bool on )  { m_gpuWanted = on; }
+    bool   GpuWanted() const        { return m_gpuWanted; }
+    bool   GpuMode() const          { return m_g != NULL; }
+    // GPU only (the GPU player): a video the GPU can't decode is refused instead of decoded by FFmpeg.
+    void   SetGpuOnly( bool on )    { m_gpuOnly = on; }
+    // Local MP4/M4V/MOV/WMV files play through XAV, Microsoft's own player (the dashboard's engine):
+    // it decodes, keeps sound and picture in sync and paces the frames itself. The render loop must
+    // call XAVPostRender before Present and XAVPreRender after it (PlayerApp::EndFrame).
+    bool   XavMode() const          { return m_x != NULL; }
+#endif
 private:
+#ifdef GPUPLAYER
+    struct XavState;
+    XavState*                  m_x;             // non-NULL while XAV plays the file
+    IDirect3DPixelShader9*     m_psRgb;         // plain texture copy for XAV's frames
+    bool   XavOpen();                           // false: not for XAV, use FFmpeg
+    void   XavStop();
+    void   XavUpdate();
+    void   XavRender( const D3DRECT& screen );
+    void   XavPause( bool pause );
+    void   XavSeek( double seconds );
+    void   XavFallBack();                       // XAV refused the file: FFmpeg takes over
+    struct GpuState;
+    GpuState*                  m_g;             // NULL = FFmpeg decodes
+    bool                       m_gpuWanted;
+    bool                       m_gpuOnly;
+    void   GpuMaybeStart( const FgInfo& info );
+    void   GpuFeedLoop();                       // video thread: packets -> Annex B bytes for the decoder
+    void   GpuFlush();                          // seek
+    void   GpuClose();
+    void   GpuPump();                           // render thread
+    void   GpuTake();
+    void   GpuSelect( double clock );
+    static void GpuRead( void* ctx, unsigned char** data, unsigned long* length, unsigned char* info );
+#endif
 
     IXAudio2*                  m_xaudio;
     IXAudio2MasteringVoice*    m_master;
+    bool                       m_limiter;           // FXMasteringLimiter on m_master (off while no boost)
+    bool                       m_meter;             // volume meter after it: what really goes out
+    float                      m_outPeak;           // loudest output sample since the last Stats line (0..1)
+    double                     m_outRmsSum;
+    int                        m_outRmsN;
+    volatile LONG              m_boostDb;
+    volatile LONG              m_audioDelayMs;
+    LONG                       m_boostApplied;      // what the current voice has, -1 = nothing yet
     IXAudio2SourceVoice*       m_voice;
+    IXAudio2SourceVoice*       m_testVoice;         // the calibration click, NULL = off
+    short*                     m_testPcm;           // one second: 20 ms of 1 kHz, then silence
     int                        m_voiceRate, m_voiceChannels;
+    double                     m_levelSum[8];       // first second of each voice: per-channel level for the log
+    int                        m_levelFrames;
     enum { AUDIO_BUFFERS = 12, AUDIO_BUFFER_BYTES = 192000 * 2 };
     std::vector<BYTE>          m_audioBuf[AUDIO_BUFFERS];
     std::vector<BYTE>          m_silence;   // all zero, looped while sound starts after the picture
     int                        m_audioNext;
     UINT64                     m_samplesAtBase;  // voice SamplesPlayed when m_audioBasePts was queued
+    volatile LONG              m_underruns;
+    UINT64                     m_samplesSubmitted; // samples handed to the voice (the SamplesPlayed counter's scale)
     double                     m_audioBasePts;
     volatile LONG              m_audioStarted;
 

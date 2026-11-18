@@ -4,6 +4,14 @@
 
 namespace Plex
 {
+    // A critic's review (Rotten Tomatoes through Plex: /library/metadata/ID?includeReviews=1).
+    struct Review
+    {
+        std::wstring author, source, text;
+        int          verdict;         // 1 fresh, -1 rotten, 0 unknown
+        Review() : verdict( 0 ) {}
+    };
+
     // One thing in a list or grid: a library, movie, show, season, episode, artist...
     struct Item
     {
@@ -30,11 +38,16 @@ namespace Plex
         int          childCount;      // seasons in a show
         int          index;           // episode / season number
         int          parentIndex;     // season number of an episode
-        float        rating;          // 0-10, 0 if none
+        float        rating;          // critics, 0-10, 0 if none
+        float        audienceRating;  // audience, 0-10, 0 if none
+        std::string  ratingImage;     // source of rating: rottentomatoes://image.rating.ripe/.rotten, imdb://..., ...
+        std::string  audienceRatingImage; // rottentomatoes://image.rating.upright/.spilled, ...
+        std::wstring format;          // "1080p H.264" (details only: the first version)
+        std::vector<Review> reviews;  // details only
         bool         browsable;       // key leads to another list
 
         Item() : year( 0 ), durationMs( 0 ), viewOffsetMs( 0 ), viewCount( 0 ), leafCount( 0 ),
-                 viewedLeafCount( 0 ), childCount( 0 ), index( 0 ), parentIndex( 0 ), rating( 0 ),
+                 viewedLeafCount( 0 ), childCount( 0 ), index( 0 ), parentIndex( 0 ), rating( 0 ), audienceRating( 0 ),
                  browsable( false ) {}
 
         bool Watched() const { return leafCount ? viewedLeafCount >= leafCount : viewCount > 0; }
@@ -68,12 +81,24 @@ namespace Plex
         int          index;         // index inside the container (for direct play)
         int          channels;
         std::string  codec;
+        std::string  key;           // a subtitle file next to the video ("/library/streams/ID"), else empty
         std::string  language;      // language code (eng, hun, ...)
         std::wstring title;         // "English Dolby Digital 640 kbps (AC3)" - the full description
         std::wstring shortTitle;    // "English (AC3 5.1)"
         bool         selected;
 
         Stream() : id( 0 ), streamType( 0 ), index( -1 ), channels( 0 ), selected( false ) {}
+        // Text subtitles we draw ourselves (direct play): one inside the file, or an .srt file next to it.
+        // Picture subtitles (PGS, VobSub) and other files are drawn by Plex into the picture.
+        bool OwnSubtitles() const
+        {
+            if( streamType != 3 )
+                return false;
+            if( !key.empty() )
+                return codec == "srt" || codec == "subrip";
+            return index >= 0 && ( codec == "srt" || codec == "subrip" || codec == "ass" || codec == "ssa" ||
+                                   codec == "mov_text" || codec == "tx3g" || codec == "text" );
+        }
     };
 
     // What's needed to play one video: the file part on the server, its formats and tracks.
@@ -88,7 +113,9 @@ namespace Plex
         bool                hasPreviews;  // the server made timeline preview pictures (Part indexes="sd")
         std::string         container;    // mkv, mp4, avi, ...
         std::string         videoCodec;   // h264, hevc, mpeg4, ...
+        std::string         videoProfile; // high, main, high 10, ... (Media videoProfile)
         std::string         audioCodec;   // aac, ac3, dca, ...
+        std::string         frameRate;    // Media videoFrameRate: 24p, 25p, 30p, 50p, 60p, NTSC, PAL
         std::wstring        title;
         int                 width;
         int                 height;
@@ -160,6 +187,8 @@ namespace Plex
         const std::string& Base() const  { return m_base; }
         const std::string& Token() const { return m_token; }
 
+        // Raw body of a server path (e.g. a subtitle file), false on failure.
+        bool        Download( const std::string& path, std::string& body ) { return Fetch( path, body ).ok; }
     private:
         Result      Fetch( const std::string& path, std::string& xml, int start = 0, int count = 0 );
 

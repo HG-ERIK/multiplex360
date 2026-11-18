@@ -33,7 +33,7 @@ std::wstring FormatTime( double s )
 PlayerScreen::PlayerScreen()
     : m_player( NULL ), m_font( NULL ), m_titleFont( NULL ), m_cpu( NULL ), m_host( NULL ), m_accent( 0xffe5a00d ),
       m_prevStick( 0 ), m_osdTick( 0 ), m_osdHidden( false ), m_seekPending( false ), m_seekTarget( 0 ),
-      m_seekIdleTick( 0 ), m_holdDir( 0 ), m_holdStart( 0 ), m_holdLastTick( 0 ), m_menuOpen( false ), m_menuPage( 0 ),
+      m_seekIdleTick( 0 ), m_holdDir( 0 ), m_holdStart( 0 ), m_holdLastTick( 0 ), m_menuOpen( false ), m_syncOn( false ), m_syncPaused( false ), m_menuPage( 0 ),
       m_menuSel( 0 ), m_statsTick( 0 ), m_statsShown( 0 ), m_statsBytes( 0 ), m_displayFps( 0 ), m_mbps( 0 ),
       m_noticeTick( 0 )
 {
@@ -54,6 +54,7 @@ void PlayerScreen::Reset()
     m_seekPending = false;
     m_holdDir = 0;
     m_menuOpen = false;
+    m_syncOn = m_syncPaused = false;
     m_osdHidden = false;
     m_osdTick = GetTickCount();
 }
@@ -108,6 +109,31 @@ void PlayerScreen::Update( Pad* pad )
         m_cpu->Start();
     else if( !m_host->ShowStats() && m_cpu->Running() )
         m_cpu->Stop();
+
+    // The audio delay page: pause the film and run the click and flash test while it is open.
+    bool wantSync = false;
+    if( m_menuOpen )
+    {
+        MenuPage page;
+        m_host->BuildMenu( m_menuPage, page );
+        wantSync = page.syncTest;
+    }
+    if( wantSync != m_syncOn )
+    {
+        m_syncOn = wantSync;
+        m_player->SyncTest( wantSync );
+        if( wantSync && !m_player->IsPaused() )
+        {
+            m_player->TogglePause();
+            m_syncPaused = true;
+        }
+        else if( !wantSync && m_syncPaused )
+        {
+            if( m_player->IsPaused() )      // not if the stream restarted meanwhile and plays again
+                m_player->TogglePause();
+            m_syncPaused = false;
+        }
+    }
 
     if( m_menuOpen )
     {
@@ -418,7 +444,7 @@ void PlayerScreen::RenderMenu()
         if( first < 0 ) first = 0;
         if( first > count - maxRows ) first = count - maxRows;
     }
-    int shown = page.slider ? 2 : min( count, maxRows );
+    int shown = page.slider ? ( page.syncTest ? 3 : 2 ) : min( count, maxRows );
     float y1 = y0 + 84 + shown * rowH + 56;
     Draw::Rect( x0, y0, x1, y1, 0xEE141414 );
     Draw::Rect( x0, y0 + 66, x1, y0 + 67, 0x40FFFFFF );
@@ -432,19 +458,23 @@ void PlayerScreen::RenderMenu()
 
     if( page.slider )
     {
+        if( page.syncTest && m_player->SyncFlash() )
+            Draw::Rect( 60, 250, 300, 450, 0xFFFFFFFF );
         float bx0 = x0 + 40, bx1 = x1 - 40, by = y0 + 150;
         float f = (float)( page.value - page.minValue ) / (float)( page.maxValue - page.minValue );
         Draw::Rect( bx0, by, bx1, by + 6, 0x60FFFFFF );
         Draw::Rect( bx0, by, bx0 + ( bx1 - bx0 ) * f, by + 6, m_accent );
         float kx = bx0 + ( bx1 - bx0 ) * f;
         Draw::Rect( kx - 8, by - 6, kx + 8, by + 12, 0xFFFFFFFF );
-        wchar_t buf[16];
-        swprintf_s( buf, L"%+d", page.value );
+        wchar_t buf[24];
+        swprintf_s( buf, L"%+d%s", page.value * page.scale, page.unit );
         m_titleFont->Begin();
         m_titleFont->DrawText( ( x0 + x1 ) / 2, y0 + 90, COLOR_TEXT, buf, FONT_CENTER_X );
         m_titleFont->End();
         m_font->Begin();
         m_font->DrawText( x0 + 28, y1 - 40, COLOR_DIM, L"Left/Right  Adjust      A  Done" );
+        if( page.syncTest )
+            m_font->DrawText( x0 + 28, y1 - 78, COLOR_DIM, L"Flash and click once a second: make them match" );
         m_font->End();
     }
     else
@@ -511,28 +541,94 @@ void PlayerScreen::RenderStats( float renderMs )
     MEMORYSTATUS mem;
     GlobalMemoryStatus( &mem );
 
-    wchar_t lines[9][160];
-    swprintf_s( lines[0], L"Video     %s", m_player->MediaInfo().c_str() );
-    swprintf_s( lines[1], L"Frames    %ld decoded   %ld shown   %ld dropped   %ld catch-ups%s", st.decoded, st.shown,
-                st.dropped, st.catchups, st.skippingB ? L"   (skipping B-frames)" : L"" );
-    swprintf_s( lines[2], L"Display   %.1f fps   render %.1f ms/frame", m_displayFps, renderMs );
-    swprintf_s( lines[3], L"Buffers   video %d packets   audio %d packets   %d ms queued", st.videoPackets,
-                st.audioPackets, st.audioBufferedMs );
-    swprintf_s( lines[4], L"Input     %.2f Mbit/s   %.1f MB read", m_mbps, st.bytesRead / 1048576.0 );
-    swprintf_s( lines[5], L"CPU       %2.0f%%  %2.0f%%  |  %2.0f%%  %2.0f%%  |  %2.0f%%  %2.0f%%     (core 0 | 1 | 2)",
-                m_cpu->Busy( 0 ) * 100, m_cpu->Busy( 1 ) * 100, m_cpu->Busy( 2 ) * 100, m_cpu->Busy( 3 ) * 100,
-                m_cpu->Busy( 4 ) * 100, m_cpu->Busy( 5 ) * 100 );
-    swprintf_s( lines[6], L"Memory    %u MB free of %u MB", (unsigned)( mem.dwAvailPhys >> 20 ), (unsigned)( mem.dwTotalPhys >> 20 ) );
-    swprintf_s( lines[7], L"Colour    %s   brightness %+d", m_player->ColorInfo().c_str(), m_host->Brightness() );
-    swprintf_s( lines[8], L"Mode      %s", m_host->StatsMode().c_str() );
-
-    Draw::Rect( 30, 30, 840, 30 + 22 + 9 * 24, 0xC0000000 );
+    // Fixed columns: every number is right-aligned at the edge of its cell and its unit starts at a fixed x, so
+    // changing digits (10 fps -> 100 fps) never moves anything. Order: video, audio, memory, then CPU and GPU.
+    float gpu = m_cpu->GpuBusy();
+    const int rows = 11 + ( gpu >= 0 ? 1 : 0 );
+    const float rowH = 24.0f, gap = 8.0f, top = 40.0f;
+    const float panelBottom = top - 10 + rows * rowH + 4 * gap + 12;
+    Draw::Rect( 30, 30, 930, panelBottom, 0xC0000000 );
     D3DRECT full = { 0, 0, ScreenWidth(), 720 };
     m_font->SetWindow( full );
     m_font->Begin();
     m_font->SetScaleFactors( 0.85f, 0.85f );
-    for( int i = 0; i < 9; ++i )
-        m_font->DrawText( 44, 40.0f + i * 24, i == 5 ? m_accent : COLOR_TEXT, lines[i], FONT_TRUNCATED, 780 );
+
+    float y = top;
+    wchar_t num[32], text[200];
+    struct Row
+    {
+        static void Label( Font* f, float y, const wchar_t* label, DWORD color ) { f->DrawText( 44, y, color, label ); }
+        static void Cell( Font* f, float y, int cell, const wchar_t* number, const wchar_t* unit, DWORD color )
+        {
+            const float x = 150.0f + cell * 150.0f;
+            f->DrawText( x + 70, y, color, number, FONT_RIGHT );
+            f->DrawText( x + 80, y, COLOR_DIM, unit );
+        }
+    };
+
+    Row::Label( m_font, y, L"Video", COLOR_TEXT );
+    m_font->DrawText( 150, y, COLOR_TEXT, m_player->MediaInfo().c_str(), FONT_TRUNCATED, 770 );
+    y += rowH;
+    Row::Label( m_font, y, L"Colour", COLOR_TEXT );
+    swprintf_s( text, L"%s   brightness %+d", m_player->ColorInfo().c_str(), m_host->Brightness() );
+    m_font->DrawText( 150, y, COLOR_TEXT, text, FONT_TRUNCATED, 770 );
+    y += rowH;
+    Row::Label( m_font, y, L"Mode", COLOR_TEXT );
+    m_font->DrawText( 150, y, COLOR_TEXT, m_host->StatsMode().c_str(), FONT_TRUNCATED, 770 );
+    y += rowH + gap;
+
+    Row::Label( m_font, y, L"Frames", COLOR_TEXT );
+    swprintf_s( num, L"%ld", st.decoded );  Row::Cell( m_font, y, 0, num, L"decoded", COLOR_TEXT );
+    swprintf_s( num, L"%ld", st.shown );    Row::Cell( m_font, y, 1, num, L"shown", COLOR_TEXT );
+    swprintf_s( num, L"%ld", st.dropped );  Row::Cell( m_font, y, 2, num, L"dropped", COLOR_TEXT );
+    swprintf_s( num, L"%ld", st.catchups ); Row::Cell( m_font, y, 3, num, L"catch-ups", COLOR_TEXT );
+    if( st.skippingB )
+        m_font->DrawText( 780, y, m_accent, L"skipping B" );
+    y += rowH;
+    Row::Label( m_font, y, L"Display", COLOR_TEXT );
+    swprintf_s( num, L"%.1f", m_displayFps ); Row::Cell( m_font, y, 0, num, L"fps", COLOR_TEXT );
+    swprintf_s( num, L"%.1f", renderMs );     Row::Cell( m_font, y, 1, num, L"ms render", COLOR_TEXT );
+    y += rowH;
+    Row::Label( m_font, y, L"Input", COLOR_TEXT );
+    swprintf_s( num, L"%.2f", m_mbps );                   Row::Cell( m_font, y, 0, num, L"Mbit/s", COLOR_TEXT );
+    swprintf_s( num, L"%.1f", st.bytesRead / 1048576.0 ); Row::Cell( m_font, y, 1, num, L"MB read", COLOR_TEXT );
+    y += rowH;
+    Row::Label( m_font, y, L"Buffers", COLOR_TEXT );
+    swprintf_s( num, L"%d", st.videoPackets ); Row::Cell( m_font, y, 0, num, L"video packets", COLOR_TEXT );
+    swprintf_s( num, L"%d", st.audioPackets ); Row::Cell( m_font, y, 1, num, L"audio packets", COLOR_TEXT );
+    y += rowH + gap;
+
+    Row::Label( m_font, y, L"Sound", COLOR_TEXT );
+    swprintf_s( text, L"console output: %s", FFPlayer::SpeakerInfo().c_str() );
+    m_font->DrawText( 150, y, COLOR_TEXT, text, FONT_TRUNCATED, 770 );
+    y += rowH;
+    Row::Label( m_font, y, L"Audio", COLOR_TEXT );
+    swprintf_s( num, L"%d", st.audioBufferedMs );     Row::Cell( m_font, y, 0, num, L"ms queued", COLOR_TEXT );
+    swprintf_s( num, L"%ld", st.audioUnderruns );     Row::Cell( m_font, y, 1, num, L"underruns", st.audioUnderruns ? m_accent : COLOR_TEXT );
+    swprintf_s( num, L"%u", st.audioGlitches );       Row::Cell( m_font, y, 2, num, L"glitches", st.audioGlitches ? m_accent : COLOR_TEXT );
+    y += rowH + gap;
+
+    Row::Label( m_font, y, L"Memory", COLOR_TEXT );
+    swprintf_s( num, L"%u", (unsigned)( mem.dwAvailPhys >> 20 ) ); Row::Cell( m_font, y, 0, num, L"MB free", COLOR_TEXT );
+    swprintf_s( num, L"%u", (unsigned)( mem.dwTotalPhys >> 20 ) ); Row::Cell( m_font, y, 1, num, L"MB total", COLOR_TEXT );
+    y += rowH + gap;
+
+    // CPU: the six hardware threads, two per core; GPU (while it decodes): the share of time a job runs on it.
+    Row::Label( m_font, y, L"CPU", m_accent );
+    for( int i = 0; i < 6; ++i )
+    {
+        swprintf_s( num, L"%.0f%%", m_cpu->Busy( i ) * 100 );
+        m_font->DrawText( 150.0f + i * 70 + 50, y, m_accent, num, FONT_RIGHT );
+    }
+    m_font->DrawText( 150.0f + 6 * 70 + 10, y, COLOR_DIM, L"core 0 | 1 | 2" );
+    y += rowH;
+    if( gpu >= 0 )
+    {
+        Row::Label( m_font, y, L"GPU", m_accent );
+        swprintf_s( num, L"%.0f%%", gpu * 100 );
+        m_font->DrawText( 150.0f + 50, y, m_accent, num, FONT_RIGHT );
+        m_font->DrawText( 150.0f + 60, y, COLOR_DIM, L"busy decoding" );
+    }
     m_font->SetScaleFactors( 1.0f, 1.0f );
     m_font->End();
     m_font->SetWindow( SafeArea() );

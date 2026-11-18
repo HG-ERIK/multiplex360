@@ -554,6 +554,19 @@ bool Http::Stream::Open( const std::string& urlStr, const std::string& extraHead
                 body[i] = ' ';
         Log::Write( "Stream %s%s -> %d: %s", url.host.c_str(), url.path.substr( 0, url.path.find( '?' ) ).c_str(),
                     m_status, body );
+        // The request as sent, tokens cut off (debugging a server refusal).
+        std::string shown = req;
+        for( size_t t = shown.find( "Token" ); t != std::string::npos; t = shown.find( "Token", t + 5 ) )
+        {
+            size_t end = shown.find_first_of( "&\r", t );
+            size_t from = shown.find_first_of( ":=", t );
+            if( from != std::string::npos && from < end )
+                shown.replace( from + 1, end - from - 1, "<hidden>" );
+        }
+        for( size_t i = 0; i < shown.size(); ++i )
+            if( shown[i] == '\r' || shown[i] == '\n' )
+                shown[i] = '|';
+        Log::Write( "  request: %s", shown.c_str() );
         Close();
         return false;
     }
@@ -564,6 +577,11 @@ bool Http::Stream::Open( const std::string& urlStr, const std::string& extraHead
     Log::Write( "Stream %s%s at %I64d -> %d (size %I64d%s)", url.host.c_str(),
                 url.path.substr( 0, url.path.find( '?' ) ).c_str(), offset, m_status, m_totalSize,
                 m_chunked ? ", chunked" : "" );
+    // Body reads: give up after 4 s without data, so the player's reconnect (same position) takes over.
+    // A direct play stream from Plex stalled after a backward seek and only the 15 s connect timeout
+    // would have ended it (picture frozen; 2026-11-11).
+    DWORD bodyTimeout = 4000;
+    setsockopt( s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&bodyTimeout, sizeof( bodyTimeout ) );
     return true;
 }
 

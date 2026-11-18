@@ -51,7 +51,7 @@
       <ExceptionHandling>false</ExceptionHandling>
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
       <BufferSecurityCheck>false</BufferSecurityCheck>
-      <AdditionalIncludeDirectories>$(ProjectDir)external\mbedtls\include;$(ProjectDir)external\ffmpeg360;$(ProjectDir)external\ffmpeg360\vcproj\external\include;$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)external\qrcodegen;$(ProjectDir)external\qrcodegen\compat;$(ProjectDir)external\mbedtls\include;$(ProjectDir)external\ffmpeg360;$(ProjectDir)external\ffmpeg360\vcproj\external\include;$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/MP %(AdditionalOptions)</AdditionalOptions>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <ForceConformanceInForLoopScope>true</ForceConformanceInForLoopScope>
@@ -105,6 +105,7 @@
     <ClCompile Include="src\App.cpp" />
     <ClCompile Include="src\Font.cpp" />
     <ClCompile Include="src\PlayerScreen.cpp" />
+    <ClCompile Include="src\player\Subtitles.cpp" />
     <ClCompile Include="src\ImageCache.cpp" />
     <ClCompile Include="src\CpuMeter.cpp" />
     <ClCompile Include="src\Config.cpp" />
@@ -119,6 +120,11 @@
     <ClCompile Include="src\PlexTv.cpp" />
     <ClCompile Include="src\Tls.cpp" />
     <ClCompile Include="src\Updater.cpp" />
+    <ClCompile Include="src\Report.cpp" />
+    <ClCompile Include="external\qrcodegen\qrcodegen.c">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <PreprocessorDefinitions>__STDC_LIMIT_MACROS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="src\Xml.cpp" />
   </ItemGroup>
   <ItemGroup>

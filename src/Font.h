@@ -31,6 +31,7 @@ public:
     float GetFontHeight() const { return (float)m_lineAdvance; }     // line spacing, unscaled
 
     void  SetScaleFactors( float x, float y );     // x is narrowed further on a 4:3 TV
+    void  SetShadow( bool on ) { m_noShadow = !on; }  // the baked drop shadow (dark text never gets it)
     void  SetWindow( const D3DRECT& rc ) { m_window = rc; }
     void  SetWindow( LONG x1, LONG y1, LONG x2, LONG y2 );
     void  GetWindow( D3DRECT& rc ) const { rc = m_window; }
@@ -53,6 +54,7 @@ private:
     int                m_maxChar;
     int                m_cellHeight, m_lineAdvance, m_texW, m_texH;
     float              m_scaleX, m_scaleY;
+    bool               m_noShadow;
     D3DRECT            m_window;
     int                m_beginCount;
 };

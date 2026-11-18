@@ -21,6 +21,11 @@ App::App() : m_pd3dDevice( NULL )
     m_d3dpp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 }
 
+#ifdef GPUPLAYER
+#include "GpuH264.h"            // DeviceThreadFlag(): the D3D worker thread and buffering
+#endif
+static const DWORD DEVICE_FLAGS = 0;
+
 void App::Run()
 {
     // A console set to 4:3 (normal) letterboxes a 16:9 picture; a 4:3-shaped buffer fills the screen instead.
@@ -29,7 +34,11 @@ void App::Run()
     if( !video.fIsWideScreen )
         m_d3dpp.BackBufferWidth = m_d3dpp.BackBufferHeight * 4 / 3;     // 960x720
     IDirect3D9* d3d = Direct3DCreate9( D3D_SDK_VERSION );
-    HRESULT hr = d3d ? d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, 0, &m_d3dpp, &m_pd3dDevice ) : E_FAIL;
+    HRESULT hr = d3d ? d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, DEVICE_FLAGS
+#ifdef GPUPLAYER
+                                                | GpuH264::DeviceThreadFlag()
+#endif
+                                                , &m_d3dpp, &m_pd3dDevice ) : E_FAIL;
     if( d3d )
         d3d->Release();
     if( FAILED( hr ) )

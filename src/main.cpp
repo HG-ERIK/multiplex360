@@ -24,8 +24,44 @@
 #include "ImageCache.h"
 #include "CpuMeter.h"
 #include "Guard.h"
+#include "Report.h"
 #include "Quality.h"
 #include "PlayerScreen.h"
+#include "player/Subtitles.h"
+#ifdef GPUPLAYER
+// Multiplex GPU build (MultiplexGpu.vcxproj, work in progress): H.264 decodes on the GPU like the
+// Simple 360 GPU player, so 1080p plays directly instead of being converted by Plex.
+#include "GpuH264.h"
+#include "GpuFrame.h"
+#endif
+
+namespace
+{
+#ifdef GPUPLAYER
+    // GPU build: 8-bit H.264 up to 1080p decodes on the GPU (FFPlayer::GpuMaybeStart takes profiles up
+    // to High; 10-bit "high 10" and 4:2:2/4:4:4 stay on the CPU, so Plex converts those).
+    // Above 720p only up to 30 fps: the console's decoder (XAV) tops out near 50 pictures/s at 1080p
+    // (docs/gpu-decoder.md section 7); 1080p60 gets converted to 720p, which plays at 60.
+    int FrameRate( const std::string& r )
+    {
+        if( r == "NTSC" )
+            return 30;
+        if( r == "PAL" )
+            return 25;
+        return atoi( r.c_str() );       // "24p", "60p", ...; 0 when the server doesn't say
+    }
+    bool GpuCanPlay( const Plex::Media& m )
+    {
+        return GpuH264::Available() && m.videoCodec == "h264" && m.height <= 1088 && m.width <= 1920 &&
+               m.videoProfile.find( "10" ) == std::string::npos && m.videoProfile.find( "4:" ) == std::string::npos &&
+               ( m.height <= 720 || FrameRate( m.frameRate ) <= 30 );
+    }
+    // Highest version GetMedia should prefer.
+    int DirectMaxHeight( int setting ) { return GpuH264::Available() && setting < 1080 ? 1080 : setting; }
+#else
+    int DirectMaxHeight( int setting ) { return setting; }
+#endif
+}
 
 namespace
 {
@@ -89,7 +125,7 @@ public:
     PlexApp() : m_client( NULL ), m_sessionReady( false ), m_timelineTick( 0 ), m_lastPosition( 0 ),
                 m_transcoding( false ), m_restarting( false ), m_reconnects( 0 ), m_startGeneration( 0 ), m_menuHeight( 720 ),
                 m_qualityMode( QUALITY_AUTO ), m_qualityPreset( 1 ), m_burnSubs( false ), m_frameStart( 0 ),
-                m_renderMs( 0 ), m_thread( NULL ), m_notify( NULL ), m_busy( false ) {}
+                m_renderMs( 0 ), m_thread( NULL ), m_notify( NULL ), m_busy( false ), m_showTips( false ), m_pinQrSize( 0 ) {}
 
 private:
     virtual HRESULT Initialize();
@@ -102,11 +138,12 @@ private:
 
     bool         SignIn( std::string& error );
     bool         ConnectToServer( std::string& error );
+    bool         ConnectDirect( std::string& error );
     std::vector<Candidate> Candidates( const PlexTv::Server& server ) const;
 
     void         SetStatus( const std::wstring& s );
     std::wstring Status();
-    void         SetPinCode( const std::string& code );
+    void         SetPinCode( const std::string& code, const std::string& qrUrl );
     std::string  PinCode();
 
     void         RenderSignIn( const std::string& code, const D3DRECT& safe );
@@ -133,10 +170,13 @@ private:
     std::wstring       m_username;
     std::wstring       m_serverLabel;   // "My Server - Remote (internet)"
     std::string        m_error;
+    bool               m_showTips;      // the Tips page on the start-up error screen (X)
 
     CRITICAL_SECTION   m_lock;
     std::wstring       m_status;
     std::string        m_pinCode;
+    std::vector<bool>  m_pinQr;         // QR code of the strong pin's approve link (empty: none)
+    int                m_pinQrSize;
 
     Job                m_job;
 
@@ -181,10 +221,12 @@ private:
     virtual MenuMove     Back( int page );
     virtual void         SliderStep( int page, int step );
     virtual void         AspectChanged();
+    virtual void         DrawOverlay( float bottom );
+    void                 LoadSubtitleFile( const std::string& key, int generation );
 
     // Options menu pages.
-    enum { PAGE_MAIN, PAGE_QUALITY, PAGE_BITRATE, PAGE_AUDIO, PAGE_SUBS, PAGE_BRIGHTNESS, PAGE_ASPECT };
-    enum { ROW_QUALITY, ROW_AUDIO, ROW_SUBS, ROW_BRIGHTNESS, ROW_ASPECT, ROW_STATS };
+    enum { PAGE_MAIN, PAGE_QUALITY, PAGE_BITRATE, PAGE_AUDIO, PAGE_SUBS, PAGE_BRIGHTNESS, PAGE_ASPECT, PAGE_BOOST, PAGE_AUDIODELAY };
+    enum { ROW_QUALITY, ROW_AUDIO, ROW_SUBS, ROW_BOOST, ROW_AUDIODELAY, ROW_BRIGHTNESS, ROW_ASPECT, ROW_STATS };
     enum { QUALITY_AUTO, QUALITY_ORIGINAL, QUALITY_PRESET };
     std::vector<int> TrackList( int streamType ) const;   // indexes into m_playMedia.streams; -1 = subtitles off
     std::wstring TrackName( int streamType ) const;
@@ -218,8 +260,9 @@ static void RunGuarded( PlexApp& app )
 
 VOID __cdecl main()
 {
+    Report::CapturePrevious( "game:\\plexlog.txt" );   // before the log is cleared: did the last run crash?
     Log::Open( "game:\\plexlog.txt" );
-    Log::Write( "Multiplex 360 starting" );
+    Log::Write( "Multiplex 360 starting%s", Report::PreviousCrashed() ? " (the previous run crashed)" : "" );
 
     PlexApp app;
     // vsync: no tearing, and no extra frames competing with the decoder.
@@ -232,6 +275,7 @@ VOID __cdecl main()
 HRESULT PlexApp::Initialize()
 {
     InitializeCriticalSection( &m_lock );
+    fg_set_stereo( 0 );     // 5.1/7.1 stay multichannel; XAudio2 mixes down to what the console outputs
 
     m_notify = XNotifyCreateListener( XNOTIFY_SYSTEM );
     Draw::Startup( m_pd3dDevice, ScreenWidth(), m_d3dpp.BackBufferHeight );
@@ -245,6 +289,10 @@ HRESULT PlexApp::Initialize()
     m_font.SetWindow( SafeArea() );
     m_titleFont.SetWindow( SafeArea() );
     m_screen.Init( &m_player, &m_font, &m_titleFont, &m_cpu, this, COLOR_ACCENT );
+#ifdef GPUPLAYER
+    GpuH264::Init( m_pd3dDevice, &m_d3dpp );
+    m_cpu.SetGpuProbe( GpuH264::JobOnGpu );
+#endif
 
     m_cfg.Load( "game:\\plex.ini" );
     Log::Write( "Connection mode: %s", m_cfg.connection.c_str() );
@@ -290,10 +338,16 @@ std::wstring PlexApp::Status()
     return s;
 }
 
-void PlexApp::SetPinCode( const std::string& code )
+void PlexApp::SetPinCode( const std::string& code, const std::string& qrUrl )
 {
+    std::vector<bool> qr;
+    int size = 0;
+    if( !qrUrl.empty() )
+        Report::QrCode( qrUrl, qr, size );
     EnterCriticalSection( &m_lock );
     m_pinCode = code;
+    m_pinQr.swap( qr );
+    m_pinQrSize = size;
     LeaveCriticalSection( &m_lock );
 }
 
@@ -316,6 +370,7 @@ void PlexApp::StartJob( Job::Kind kind, const std::string& path, const std::wstr
     m_job.done = 0;
     m_busy = true;
     m_error.clear();
+    m_showTips = false;
     SetStatus( kind == Job::STARTUP ? ( m_client ? L"Loading libraries..." : L"Starting network..." ) : L"Loading video..." );
 
     m_thread = Guard_CreateThread( 0, JobThread, this, CREATE_SUSPENDED );
@@ -350,7 +405,11 @@ bool PlexApp::SignIn( std::string& error )
     PlexTv::Pin pin;
     if( !PlexTv::CreatePin( m_auth.clientId, pin, error ) )
         return false;
-    SetPinCode( pin.code );
+    // A second, strong pin for the QR code: its link only asks the user to sign in and approve.
+    PlexTv::Pin strongPin;
+    std::string strongError;
+    bool haveStrong = PlexTv::CreatePin( m_auth.clientId, strongPin, strongError, true );
+    SetPinCode( pin.code, haveStrong ? PlexTv::AuthUrl( m_auth.clientId, strongPin ) : std::string() );
     SetStatus( L"Waiting for you to enter the code..." );
 
     DWORD start = GetTickCount();
@@ -360,8 +419,11 @@ bool PlexApp::SignIn( std::string& error )
     {
         Sleep( PIN_POLL_MS );
         state = PlexTv::CheckPin( m_auth.clientId, pin, token, error );
+        if( state != PlexTv::PIN_LINKED && haveStrong &&
+            PlexTv::CheckPin( m_auth.clientId, strongPin, token, strongError ) == PlexTv::PIN_LINKED )
+            state = PlexTv::PIN_LINKED;
     }
-    SetPinCode( "" );
+    SetPinCode( "", std::string() );
 
     if( state != PlexTv::PIN_LINKED )
     {
@@ -482,6 +544,34 @@ bool PlexApp::ConnectToServer( std::string& error )
 }
 
 
+// plex.ini server=http://ip:32400: a server on the home network that lets this console in without a
+// sign-in (Plex: Settings > Network > "List of IP addresses and networks that are allowed without
+// auth"). No plex.tv at all, so it also works without internet.
+bool PlexApp::ConnectDirect( std::string& error )
+{
+    m_auth.Load( AUTH_PATH );
+    if( m_auth.clientId.empty() )
+    {
+        m_auth.clientId = NewClientId();
+        m_auth.Save( AUTH_PATH );
+    }
+    SetStatus( L"Connecting to " + Widen( m_cfg.serverUrl ) + L"..." );
+    Plex::Client* client = new Plex::Client( m_cfg.serverUrl, "", m_auth.clientId );
+    std::wstring version;
+    if( !client->Ping( PING_TIMEOUT_MS, version, error ) )
+    {
+        delete client;
+        error = "Could not reach " + m_cfg.serverUrl + " (" + error + "). Is this console allowed without auth?";
+        return false;
+    }
+    Log::Write( "Using %s without a sign-in (Plex %ls)", m_cfg.serverUrl.c_str(), version.c_str() );
+    m_client = client;
+    m_username = L"Home network";
+    m_serverLabel = L"Plex server - Home network, no sign-in - Plex " + version;
+    return true;
+}
+
+
 DWORD WINAPI PlexApp::JobThread( LPVOID param )
 {
     PlexApp* app = (PlexApp*)param;
@@ -505,8 +595,8 @@ DWORD WINAPI PlexApp::JobThread( LPVOID param )
                                     colon == std::string::npos ? 5555 : atoi( to.c_str() + colon + 1 ) );
                 }
                 if( !err.empty() ||
-                    !app->SignIn( err ) ||
-                    !app->ConnectToServer( err ) )
+                    ( app->m_cfg.serverUrl.empty() ? !app->SignIn( err ) || !app->ConnectToServer( err )
+                                                   : !app->ConnectDirect( err ) ) )
                 {
                     job.result.error = err;
                     break;
@@ -517,7 +607,7 @@ DWORD WINAPI PlexApp::JobThread( LPVOID param )
         }
         break;
     case Job::MEDIA:
-        job.media = app->m_client->GetMedia( job.path, app->m_settings.directMax );
+        job.media = app->m_client->GetMedia( job.path, DirectMaxHeight( app->m_settings.directMax ) );
         break;
     default:
         break;
@@ -674,12 +764,51 @@ HRESULT PlexApp::Update()
 
     if( !m_busy && ( pressed & XINPUT_GAMEPAD_Y ) )
         StartJob( Job::STARTUP, "", L"" );
+    if( !m_busy && !m_error.empty() )
+    {
+        if( pressed & XINPUT_GAMEPAD_X )
+            m_showTips = !m_showTips;
+        if( pressed & XINPUT_GAMEPAD_B )
+            m_showTips = false;
+    }
     return S_OK;
 }
 
 void PlexApp::RenderSignIn( const std::string& code, const D3DRECT& safe )
 {
     float cx = (float)( safe.x2 - safe.x1 ) / 2.0f;
+    std::vector<bool> qr;
+    EnterCriticalSection( &m_lock );
+    qr = m_pinQr;
+    int qrSize = m_pinQrSize;
+    LeaveCriticalSection( &m_lock );
+    if( qrSize > 0 )
+    {
+        // The code on the left, the QR code (sign in and approve on the phone) on the right.
+        cx = cx * 0.62f;
+        const float side = 360.0f;
+        float cell = floorf( side / ( qrSize + 8 ) );
+        float full = cell * ( qrSize + 8 );
+        // qx/qy are in safe-area coordinates like the text; Draw::Rect takes screen pixels (ox/oy).
+        float qx = ( safe.x2 - safe.x1 ) * 0.78f - full / 2, qy = 110.0f;
+        float ox = qx + (float)safe.x1, oy = qy + (float)safe.y1;
+        Draw::Rect( ox, oy, ox + full, oy + full, 0xFFFFFFFF );
+        for( int row = 0; row < qrSize; ++row )
+            for( int col = 0; col < qrSize; )
+            {
+                int end = col;
+                while( end < qrSize && qr[row * qrSize + end] )
+                    ++end;
+                if( end > col )
+                    Draw::Rect( ox + ( 4 + col ) * cell, oy + ( 4 + row ) * cell, ox + ( 4 + end ) * cell,
+                                oy + ( 5 + row ) * cell, 0xFF000000 );
+                col = end > col ? end : col + 1;
+            }
+        m_font.Begin();
+        m_font.DrawText( qx + full / 2, qy + full + 16, COLOR_DIM, L"Or scan this with your phone", FONT_CENTER_X );
+        m_font.DrawText( qx + full / 2, qy + full + 46, COLOR_DIM, L"and approve the sign-in there", FONT_CENTER_X );
+        m_font.End();
+    }
 
     m_titleFont.Begin();
     m_titleFont.DrawText( cx, 130, COLOR_TEXT, L"Sign in to Plex", FONT_CENTER_X );
@@ -697,12 +826,20 @@ void PlexApp::RenderSignIn( const std::string& code, const D3DRECT& safe )
 
 HRESULT PlexApp::Render()
 {
+#ifdef GPUPLAYER
+    bool gpu = m_player.IsActive() && m_player.GpuMode();
+    if( !GpuFrame::Begin( gpu ) )
+        return S_OK;
+#endif
     m_frameStart = GetTickCount();
     D3DRECT safe = SafeArea();
     if( m_player.IsActive() || m_restarting )
     {
         RenderPlayer( safe );
         EndFrame();
+#ifdef GPUPLAYER
+        GpuFrame::After( gpu );
+#endif
         return S_OK;
     }
 
@@ -723,6 +860,35 @@ HRESULT PlexApp::Render()
 
     FillGradient( COLOR_BG_TOP, COLOR_BG_BOTTOM );
     float width = (float)( safe.x2 - safe.x1 );
+    if( m_showTips && !m_error.empty() )
+    {
+        // Settings seen working on a real console (2026-11-15).
+        static const wchar_t* const tips[] = {
+            L"Cannot connect?",
+            L"  - Restart the Xbox and start Multiplex 360 again.",
+            L"  - Network settings: leave IP settings on Automatic, or if you set the IP",
+            L"    by hand, enter a real DNS (for example 8.8.8.8 or 1.1.1.1).",
+            L"",
+            L"DashLaunch launch.ini, known to work:",
+            L"  - liveblock = true",
+            L"  - Plugins like xbdm and a stealth server work fine.",
+            L"",
+            L"Plex server:",
+            L"  - Remote Access should be turned on.",
+            0 };
+        m_titleFont.Begin();
+        m_titleFont.DrawText( width / 2, 50, COLOR_ACCENT, L"Tips", FONT_CENTER_X );
+        m_titleFont.End();
+        m_font.Begin();
+        float y = 110;
+        for( int i = 0; tips[i]; ++i, y += 28 )
+            m_font.DrawText( 60, y, tips[i][0] == L' ' ? COLOR_TEXT : COLOR_ACCENT, tips[i] );
+        m_font.DrawText( width / 2, y + 30, COLOR_DIM, L"Press Y to retry      X or B to close", FONT_CENTER_X );
+        m_font.End();
+        Updater::Render( m_font, m_titleFont, width );
+        EndFrame();
+        return S_OK;
+    }
     std::string pinCode = PinCode();
     std::wstring status = Status();
 
@@ -739,7 +905,8 @@ HRESULT PlexApp::Render()
     if( !m_error.empty() )
     {
         m_font.DrawText( width / 2, 340, COLOR_ERROR, Widen( m_error ).c_str(), FONT_CENTER_X );
-        m_font.DrawText( width / 2, 372, COLOR_DIM, L"Press Y to retry      BACK to exit", FONT_CENTER_X );
+        m_font.DrawText( width / 2, 372, COLOR_DIM, L"Try restarting your Xbox, then start Multiplex 360 again.", FONT_CENTER_X );
+        m_font.DrawText( width / 2, 404, COLOR_DIM, L"Press Y to retry      X for tips      BACK to exit", FONT_CENTER_X );
     }
     else if( !status.empty() )
         m_font.DrawText( width / 2, pinCode.empty() ? 340.0f : 560.0f, COLOR_DIM, status.c_str(), FONT_CENTER_X );
@@ -768,12 +935,18 @@ namespace
     }
 
     // Decode cost grows with bitrate, so heavy files are converted even at a playable size.
-    bool CanDirectPlay( const Plex::Media& m, int maxHeight, int maxKbps )
+    // Audio: every format here was checked on the console with tools\audiotest.ps1 (2026-11-14: channel order
+    // and levels right, 5.1 and 7.1). FFmpeg 0.7 can't decode AAC 7.1 (no sound), Opus or Vorbis: Plex converts.
+    bool CanDirectPlay( const Plex::Media& m, int maxHeight, int maxKbps, bool checkAudio = true )
     {
         static const char* const video[] = { "h264", "mpeg4", 0 };
-        static const char* const audio[] = { "aac", "ac3", "eac3", "mp3", "mp2", "dca", "", 0 };
+        static const char* const audio[] = { "aac", "ac3", "eac3", "mp3", "mp2", "dca", "flac", "truehd", "pcm", "", 0 };
         static const char* const containers[] = { "mkv", "mp4", "m4v", "mov", "avi", "mpegts", "ts", 0 };
-        return OneOf( m.videoCodec, video ) && OneOf( m.audioCodec, audio ) && OneOf( m.container, containers ) &&
+        const Plex::Stream* a = m.SelectedStream( 2 );
+        std::string codec = a ? a->codec : m.audioCodec;
+        if( checkAudio && a && codec == "aac" && a->channels > 6 )
+            return false;
+        return OneOf( m.videoCodec, video ) && ( !checkAudio || OneOf( codec, audio ) ) && OneOf( m.container, containers ) &&
                m.height > 0 && m.height <= maxHeight && ( m.bitrate == 0 || m.bitrate <= maxKbps );
     }
 }
@@ -807,8 +980,13 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
     std::vector<std::wstring> labels;
 
     const Plex::Stream* audio = media.SelectedStream( 2 );
-    m_burnSubs = media.SelectedStream( 3 ) != NULL;     // Plex draws subtitles into the picture
+    // Text subtitles are drawn by us and the film still plays directly; picture subtitles (PGS, VobSub)
+    // are drawn into the picture by Plex, which means converting the whole film.
+    const Plex::Stream* sub = media.SelectedStream( 3 );
+    bool ownSubs = sub && sub->OwnSubtitles();
+    m_burnSubs = sub && !ownSubs;
     fg_set_audio_track( audio ? audio->index : -1 );
+    int keepVideoKbps = 0;      // only the audio needs converting: Plex copies the video up to this bitrate
     if( m_qualityMode == QUALITY_ORIGINAL && !m_burnSubs )
         m_transcoding = false;
     else if( m_qualityMode == QUALITY_PRESET || m_burnSubs )
@@ -819,11 +997,32 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
         // 1080p H.264 only decodes at ~9 fps on Xenon, so directMax stays at 720.
         bool home = m_serverLabel.find( L"Home network" ) != std::wstring::npos;
         int maxKbps = home ? ( m_settings.kbps > 8000 ? m_settings.kbps : 8000 ) : m_settings.kbps;
-        m_transcoding = !CanDirectPlay( media, m_settings.directMax, maxKbps );
+        int maxHeight = m_settings.directMax;
+#ifdef GPUPLAYER
+        // The GPU decodes 1080p30 at 30 Mbit/s with 0 dropped frames (2026-11-11); the LAN carries it.
+        if( GpuCanPlay( media ) )
+        {
+            maxHeight = 1088;
+            if( home && maxKbps < 40000 )
+                maxKbps = 40000;
+        }
+#endif
+        m_transcoding = !CanDirectPlay( media, maxHeight, maxKbps );
+        if( m_transcoding && CanDirectPlay( media, maxHeight, maxKbps, false ) )
+            keepVideoKbps = maxKbps;
     }
-    Log::Write( "Playback decision: %s (quality mode %d, burn subtitles %d, server %ls)",
-                m_transcoding ? "transcode" : "direct", m_qualityMode, m_burnSubs ? 1 : 0, m_serverLabel.c_str() );
+    // Converted anyway (quality, format): the converted stream carries no subtitle track, Plex draws them.
+    if( ownSubs && m_transcoding )
+    {
+        m_burnSubs = true;
+        ownSubs = false;
+        keepVideoKbps = 0;      // burning subtitles in means new video anyway: use the quality settings
+    }
+    Log::Write( "Playback decision: %s (quality mode %d, burn subtitles %d, own subtitles %d, server %ls)",
+                m_transcoding ? "transcode" : "direct", m_qualityMode, m_burnSubs ? 1 : 0, ownSubs ? 1 : 0, m_serverLabel.c_str() );
     m_player.SetBrightness( m_settings.brightness * 0.02f );
+    m_player.SetVolumeBoost( m_settings.boost );
+    m_player.SetAudioDelay( m_settings.audioDelay * 25 );
     m_player.SetAspect( m_settings.aspect );
     m_timelineTick = GetTickCount();
     if( !m_transcoding )
@@ -842,11 +1041,13 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
         m_restarting = true;
         Plex::Client client = *m_client;
         std::shared_ptr<std::string> transient( new std::string );
+        int subIndex = ownSubs ? sub->index : -1;
+        std::string subKey = ownSubs ? sub->key : std::string();
         m_api.Post( [client, lan, transient]() mutable {
                         if( lan && !client.TransientToken( *transient ) )
                             Log::Write( "No transient token; streaming over HTTPS only" );
                     },
-                    [this, generation, lan, base, lanBase, partKey, clientHeaders, transient, offset]() {
+                    [this, generation, lan, base, lanBase, partKey, clientHeaders, transient, offset, subIndex, subKey]() {
                         if( generation != m_startGeneration || !m_restarting )
                             return;
                         std::vector<std::string> urls;
@@ -860,18 +1061,29 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
                         }
                         urls.push_back( base + partKey );
                         labels.push_back( L"direct play" );
-                        m_player.Open( urls, labels, clientHeaders + "X-Plex-Token: " + token + "\r\n", offset );
+                        m_player.Open( urls, labels, clientHeaders + ( token.empty() ? "" : "X-Plex-Token: " + token + "\r\n" ),
+                                       offset );
                         m_restarting = false;
+                        if( !subKey.empty() )
+                            LoadSubtitleFile( subKey, generation );
+                        else if( subIndex >= 0 )
+                            m_player.SetSubtitleTrack( subIndex );
                     } );
         return;
     }
 
-    // Converted by the server to H.264 + stereo AAC.
+    // Converted by the server to H.264 + AAC or AC3, up to 5.1.
     int height = m_settings.quality, kbps = m_settings.kbps;
     if( m_qualityMode == QUALITY_PRESET )
     {
         height = QUALITY_PRESETS[m_qualityPreset].height;
         kbps = QUALITY_PRESETS[m_qualityPreset].kbps;
+    }
+    // Opus, Vorbis, AAC 7.1 (2026-11-14): converting the video too took the weak server ~8 s to start.
+    if( keepVideoKbps )
+    {
+        height = media.height;
+        kbps = keepVideoKbps;
     }
     // Fixed session id: a new transcode replaces a leftover one instead of getting 503.
     m_session = m_auth.clientId;
@@ -881,7 +1093,10 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
     decision.replace( decision.find( "/start?" ), 7, "/decision?" );
     urls.push_back( url );
     wchar_t label[64];
-    swprintf_s( label, L"converted by Plex to %dp %g Mbps", height, kbps / 1000.0 );
+    if( keepVideoKbps )
+        swprintf_s( label, L"audio converted by Plex" );
+    else
+        swprintf_s( label, L"converted by Plex to %dp %g Mbps", height, kbps / 1000.0 );
     labels.push_back( label );
     Log::Write( "Transcode %s from %.0f s at %dp %d kbps (%s %s/%s %dp %d kbps)", key.c_str(), offset, height, kbps,
                 media.container.c_str(), media.videoCodec.c_str(), media.audioCodec.c_str(), media.height, media.bitrate );
@@ -957,6 +1172,8 @@ void PlexApp::ApplySettings()
 {
     m_player.SetBrightness( m_settings.brightness * 0.02f );
     m_player.SetAspect( m_settings.aspect );
+    m_player.SetVolumeBoost( m_settings.boost );
+    m_player.SetAudioDelay( m_settings.audioDelay * 25 );
 }
 
 void PlexApp::SignOut()
@@ -997,6 +1214,27 @@ void PlexApp::Seek( double target )
         RestartPlayback( target, false, L"Jumping to " + FormatTime( target ) );   // a live transcode restarts there
 }
 
+// An .srt file next to the video: downloaded and parsed on the server worker, shown by the player.
+void PlexApp::LoadSubtitleFile( const std::string& key, int generation )
+{
+    Plex::Client client = *m_client;
+    std::shared_ptr<std::vector<SubtitleCue> > cues( new std::vector<SubtitleCue> );
+    m_api.Post( [client, key, cues]() mutable {
+                    std::string body;
+                    bool ok = client.Download( key, body ) && ParseSrt( body, *cues );
+                    Log::Write( "Subtitle file %s: %s (%u lines)", key.c_str(), ok ? "loaded" : "FAILED", (unsigned)cues->size() );
+                },
+                [this, generation, cues]() {
+                    if( generation == m_startGeneration && !cues->empty() )
+                        m_player.SetExternalSubtitles( *cues );
+                } );
+}
+
+void PlexApp::DrawOverlay( float bottom )
+{
+    DrawSubtitle( m_titleFont, CleanSubtitle( m_player.SubtitleAt( m_player.Position() ) ), bottom );
+}
+
 void PlexApp::Leave()
 {
     StopPlayback();
@@ -1035,9 +1273,7 @@ IDirect3DTexture9* PlexApp::Preview( double seconds )
 
 std::wstring PlexApp::StatsMode() const
 {
-    wchar_t buf[64];
-    swprintf_s( buf, L"%d decode threads   %s", m_cfg.threads, m_transcoding ? L"server transcoding" : L"direct play" );
-    return buf;
+    return ( m_transcoding ? L"converted by Plex   " : L"direct play   " ) + m_player.DecodeInfo();
 }
 
 void PlexApp::UpdatePlayer( Pad* pad )
@@ -1135,7 +1371,10 @@ void PlexApp::RenderPlayer( const D3DRECT& safe )
 void PlexApp::EndFrame()
 {
     m_renderMs = m_renderMs * 0.9f + ( GetTickCount() - m_frameStart ) * 0.1f;
-
+#ifdef GPUPLAYER
+    GpuFrame::Present( m_pd3dDevice, m_d3dpp, m_player.IsActive() && m_player.GpuMode(),
+                       m_player.IsActive() && m_player.XavMode() );
+#else
     // Present() spins until vblank and starved hw thread 0's sibling; sleep most of the
     // frame first and wake ~3 ms before vblank.
     static DWORD s_lastPresent = 0;
@@ -1144,6 +1383,7 @@ void PlexApp::EndFrame()
         Sleep( 13 - elapsed );
     m_pd3dDevice->Present( NULL, NULL, NULL, NULL );
     s_lastPresent = GetTickCount();
+#endif
 }
 
 //--------------------------------------------------------------------------------------
@@ -1170,18 +1410,25 @@ std::vector<int> PlexApp::TrackList( int streamType ) const
     return list;
 }
 
+// The chosen quality and, once the video is open, how it plays: "Auto: direct play 1080p (GPU)".
 std::wstring PlexApp::QualityName() const
 {
+    std::wstring name = L"Auto";
     if( m_qualityMode == QUALITY_ORIGINAL )
-        return m_burnSubs ? L"Original - converted for subtitles" : L"Original";
-    if( m_qualityMode == QUALITY_PRESET )
+        name = L"Original";
+    else if( m_qualityMode == QUALITY_PRESET )
     {
         wchar_t buf[48];
         swprintf_s( buf, L"%dp  %g Mbps", QUALITY_PRESETS[m_qualityPreset].height,
                     QUALITY_PRESETS[m_qualityPreset].kbps / 1000.0 );
-        return buf;
+        name = buf;
     }
-    return L"Auto";
+    std::wstring now = m_player.DecodeInfo();
+    if( !now.empty() )
+        name += ( !m_transcoding ? L": direct play " : m_burnSubs ? L": converted for subtitles " : L": converted " ) + now;
+    else if( m_qualityMode == QUALITY_ORIGINAL && m_burnSubs )
+        name += L" - converted for subtitles";
+    return name;
 }
 
 void PlexApp::BuildMenu( int page, MenuPage& out )
@@ -1196,9 +1443,15 @@ void PlexApp::BuildMenu( int page, MenuPage& out )
         e.label = L"Quality";    e.value = QualityName();  out.entries.push_back( e );
         e.label = L"Audio";      e.value = TrackName( 2 ); out.entries.push_back( e );
         e.label = L"Subtitles";  e.value = TrackName( 3 ); out.entries.push_back( e );
+        if( m_settings.boost )
+            swprintf_s( buf, L"+%d dB", m_settings.boost );
+        else
+            wcscpy_s( buf, L"Off" );
+        e.label = L"Volume boost"; e.value = buf;          out.entries.push_back( e );
+        swprintf_s( buf, L"%+d ms", m_settings.audioDelay * 25 );
+        e.label = L"Audio delay"; e.value = buf;           out.entries.push_back( e );
         swprintf_s( buf, L"%+d", m_settings.brightness );
         e.label = L"Brightness"; e.value = buf;            out.entries.push_back( e );
-        e.label = L"Aspect ratio"; e.value = FFPlayer::AspectName( m_settings.aspect ); out.entries.push_back( e );
         e.label = L"Aspect ratio"; e.value = FFPlayer::AspectName( m_settings.aspect ); out.entries.push_back( e );
         e.opens = false;
         e.label = L"Stats for nerds"; e.value = m_settings.stats ? L"On" : L"Off"; out.entries.push_back( e );
@@ -1277,6 +1530,25 @@ void PlexApp::BuildMenu( int page, MenuPage& out )
         out.maxValue = 10;
         break;
 
+    case PAGE_BOOST:
+        out.title = L"Volume boost (dB)";
+        out.slider = true;
+        out.value = m_settings.boost;
+        out.minValue = 0;
+        out.maxValue = 12;
+        break;
+
+    case PAGE_AUDIODELAY:
+        out.title = L"Audio delay";
+        out.slider = true;
+        out.syncTest = true;
+        out.value = m_settings.audioDelay;
+        out.minValue = -8;
+        out.maxValue = 20;
+        out.scale = 25;
+        out.unit = L" ms";
+        break;
+
     case PAGE_ASPECT:
         out.title = L"Aspect ratio";
         for( int i = 0; i < FFPlayer::ASPECT_COUNT; ++i )
@@ -1318,6 +1590,10 @@ MenuMove PlexApp::Choose( int page, int sel )
                         start = (int)i;
                 return MenuMove::Open( sub, start );
             }
+        case ROW_BOOST:
+            return MenuMove::Open( PAGE_BOOST, 0 );
+        case ROW_AUDIODELAY:
+            return MenuMove::Open( PAGE_AUDIODELAY, 0 );
         case ROW_BRIGHTNESS:
             return MenuMove::Open( PAGE_BRIGHTNESS, 0 );
         case ROW_ASPECT:
@@ -1419,6 +1695,8 @@ MenuMove PlexApp::Back( int page )
     case PAGE_AUDIO:      return MenuMove::Open( PAGE_MAIN, ROW_AUDIO );
     case PAGE_SUBS:       return MenuMove::Open( PAGE_MAIN, ROW_SUBS );
     case PAGE_BRIGHTNESS: return MenuMove::Open( PAGE_MAIN, ROW_BRIGHTNESS );
+    case PAGE_BOOST:      return MenuMove::Open( PAGE_MAIN, ROW_BOOST );
+    case PAGE_AUDIODELAY: return MenuMove::Open( PAGE_MAIN, ROW_AUDIODELAY );
     case PAGE_ASPECT:     return MenuMove::Open( PAGE_MAIN, ROW_ASPECT );
     }
     return MenuMove::Close();
@@ -1426,9 +1704,14 @@ MenuMove PlexApp::Back( int page )
 
 void PlexApp::SliderStep( int page, int step )
 {
-    if( page != PAGE_BRIGHTNESS )
+    if( page == PAGE_BOOST )
+        m_settings.boost = max( 0, min( 12, m_settings.boost + step ) );
+    else if( page == PAGE_AUDIODELAY )
+        m_settings.audioDelay = max( -8, min( 20, m_settings.audioDelay + step ) );
+    else if( page == PAGE_BRIGHTNESS )
+        m_settings.brightness = max( -5, min( 10, m_settings.brightness + step ) );
+    else
         return;
-    m_settings.brightness = max( -5, min( 10, m_settings.brightness + step ) );
     m_settings.Save( "game:\\settings.ini" );
     ApplySettings();
 }
