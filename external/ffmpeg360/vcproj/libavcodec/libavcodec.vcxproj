@@ -157,6 +157,7 @@
     <CodeAnalysisRuleAssemblies Condition="'$(Configuration)|$(Platform)'=='ffplay_debug|Xbox 360'" />
     <IncludePath Condition="'$(Configuration)|$(Platform)'=='Release|Xbox 360'">$(SolutionDir)external\pthreads;$(IncludePath)</IncludePath>
     <IncludePath Condition="'$(Configuration)|$(Platform)'=='ffplay_debug|Xbox 360'">$(SolutionDir)external\pthreads;$(IncludePath)</IncludePath>
+    <OutputFile Condition="'$(Configuration)|$(Platform)'=='Debug|Xbox 360'">$(OutDir)$(ProjectName).lib</OutputFile>
     <OutputFile Condition="'$(Configuration)|$(Platform)'=='Release|Xbox 360'">$(OutDir)$(ProjectName).lib</OutputFile>
     <OutputFile Condition="'$(Configuration)|$(Platform)'=='ffplay_debug|Xbox 360'">$(OutDir)$(ProjectName).lib</OutputFile>
   </PropertyGroup>
