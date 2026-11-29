@@ -42,7 +42,32 @@ previous version stays as `default.old`).
 
 ## Building
 
-Needs the Xbox 360 XDK (2.0.21256) and Visual Studio 2010 SP1: `tools\build.ps1`.
+Use Windows with Visual C++ in Visual Studio 2010 SP1 and the Xbox 360 XDK
+(2.0.21256, verified with 21256.3). Install the SDK's Xbox 360 Visual C++ platform
+integration and open a new PowerShell session after installation.
+
+```powershell
+.\tools\build.ps1
+.\tools\build.ps1 -Project MultiplexGpu
+.\tools\build.ps1 -Project Media
+```
+
+The script builds the vendored FFmpeg and zlib libraries before the applications,
+using MSBuild's incremental checks. The application projects also build mbedTLS.
+Release is the default. Pass `-Configuration Debug` to select the Debug projects.
+
+| Project | Release output |
+| --- | --- |
+| `PlexClient` (CPU decoding) | `build\Release\default.xex` |
+| `MultiplexGpu` (GPU decoding where supported) | `build\MultiplexGpu\Release\default.xex` |
+
+For a console installation, include the `Media` folder generated alongside the
+chosen XEX. The XDK is a local prerequisite and is outside the source distribution.
+
+The vendored H.264 motion-compensation recorder is experimental. It is compiled
+only when `MULTIPLEX_H264_MOTION_DUMP` is defined for libavcodec and the original
+`src/gpumath/MotionDump.h` is supplied. The header is absent from the published
+v0.5 source. Normal H.264 decoding works with the recorder excluded.
 
 ## Credits
 
