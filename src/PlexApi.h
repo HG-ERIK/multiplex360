@@ -184,7 +184,7 @@ namespace Plex
 
         // Media details for a movie/episode key (/library/metadata/{id}).
         // maxHeight: tallest H.264 version the 360 plays itself; picks that version if any.
-        Media  GetMedia( const std::string& key, int maxHeight );
+        Media  GetMedia( const std::string& key, int maxHeight, bool checkAvailability = false );
         Media  GetNextEpisode( const EpisodeOrder& current, int maxHeight );
 
         // Chooses the audio/subtitle track the server uses (0 subtitles = off).

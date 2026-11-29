@@ -40,6 +40,14 @@ namespace EpisodeMetadata
         return order;
     }
 
+    inline bool PartAvailable( const Xml::Attributes& part )
+    {
+        const std::string exists = Attr( part, "exists" );
+        const std::string accessible = Attr( part, "accessible" );
+        return !Attr( part, "key" ).empty() && exists != "0" && exists != "false" &&
+               accessible != "0" && accessible != "false";
+    }
+
     inline double MarkerSeconds( const Xml::Attributes& a, const char* key )
     {
         const std::string value = Attr( a, key );

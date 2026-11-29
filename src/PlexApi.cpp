@@ -316,11 +316,14 @@ Plex::Result Plex::Client::Details( const std::string& ratingKey )
     return r;
 }
 
-Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
+Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight, bool checkAvailability )
 {
     Media m;
     std::string xml;
-    Result r = Fetch( key + ( key.find( '?' ) == std::string::npos ? "?includeMarkers=1" : "&includeMarkers=1" ), xml );
+    std::string request = key + ( key.find( '?' ) == std::string::npos ? "?includeMarkers=1" : "&includeMarkers=1" );
+    if( checkAvailability )
+        request += "&checkFileAvailability=1";
+    Result r = Fetch( request, xml );
     if( !r.ok )
     {
         // The server once took over 10 s to answer for a film (2026-11-11); the second try was instant.
@@ -346,6 +349,8 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         size_t end = xml.find( "</Media>", pos );
         std::string b = xml.substr( pos, end == std::string::npos ? std::string::npos : end - pos );
         Xml::Attributes a = Xml::FindFirst( b, "Media" );
+        if( checkAvailability && !EpisodeMetadata::PartAvailable( Xml::FindFirst( b, "Part" ) ) )
+            continue;
         int h = IAttr( a, "height" ), kbps = IAttr( a, "bitrate" );
         bool fits = Attr( a, "videoCodec" ) == "h264" && h > 0 && h <= maxHeight;
 #ifdef GPUPLAYER
@@ -420,7 +425,7 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         m.streams.push_back( s );
     }
 
-    if( m.partKey.empty() )
+    if( m.partKey.empty() || ( checkAvailability && !EpisodeMetadata::PartAvailable( part ) ) )
     {
         m.error = "This item has no playable file";
         return m;
@@ -467,7 +472,7 @@ Plex::Media Plex::Client::GetNextEpisode( const EpisodeOrder& current, int maxHe
     std::stable_sort( candidates.begin(), candidates.end() );
     for( size_t i = 0; i < candidates.size() && i < 4; ++i )
     {
-        Media next = GetMedia( "/library/metadata/" + candidates[i].ratingKey, maxHeight );
+        Media next = GetMedia( "/library/metadata/" + candidates[i].ratingKey, maxHeight, true );
         if( next.ok && next.ratingKey == candidates[i].ratingKey && next.episodeOrder.Follows( current ) )
             return next;
     }
