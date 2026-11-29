@@ -268,7 +268,8 @@ private:
 
     bool                       m_active, m_naturalEnd;
     volatile LONG              m_opened;
-    volatile LONG              m_ended;
+    volatile LONG              m_ended, m_audioEof, m_readError;
+    bool                       m_tailClock;
     bool                       m_paused;
     DWORD                      m_wallStart;     // clock for files without audio
     double                     m_wallBase;
