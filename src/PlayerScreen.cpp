@@ -33,7 +33,8 @@ std::wstring FormatTime( double s )
 PlayerScreen::PlayerScreen()
     : m_player( NULL ), m_font( NULL ), m_titleFont( NULL ), m_cpu( NULL ), m_host( NULL ), m_accent( 0xffe5a00d ),
       m_prevStick( 0 ), m_osdTick( 0 ), m_osdHidden( false ), m_seekPending( false ), m_seekTarget( 0 ),
-      m_seekIdleTick( 0 ), m_holdDir( 0 ), m_holdStart( 0 ), m_holdLastTick( 0 ), m_menuOpen( false ), m_syncOn( false ), m_syncPaused( false ), m_menuPage( 0 ),
+      m_seekIdleTick( 0 ), m_holdDir( 0 ), m_holdStart( 0 ), m_holdLastTick( 0 ),
+      m_upNextWasVisible( false ), m_upNextContinue( false ), m_menuOpen( false ), m_syncOn( false ), m_syncPaused( false ), m_menuPage( 0 ),
       m_menuSel( 0 ), m_statsTick( 0 ), m_statsShown( 0 ), m_statsBytes( 0 ), m_displayFps( 0 ), m_mbps( 0 ),
       m_noticeTick( 0 )
 {
@@ -53,6 +54,7 @@ void PlayerScreen::Reset()
 {
     m_seekPending = false;
     m_holdDir = 0;
+    m_upNextWasVisible = m_upNextContinue = false;
     m_menuOpen = false;
     m_syncOn = m_syncPaused = false;
     m_osdHidden = false;
@@ -157,6 +159,24 @@ void PlayerScreen::Update( Pad* pad )
         Log::Write( "Aspect mode %d", m_player->Aspect() );
         m_host->AspectChanged();
         return;
+    }
+
+    const bool upNext = !BlocksUpNext() && !m_player->IsBuffering() && !m_host->UpNextTitle().empty();
+    if( upNext && !m_upNextWasVisible )
+        m_upNextContinue = false;
+    m_upNextWasVisible = upNext;
+    if( upNext )
+    {
+        if( pressed & XINPUT_GAMEPAD_DPAD_DOWN ) m_upNextContinue = true;
+        if( pressed & XINPUT_GAMEPAD_DPAD_UP )   m_upNextContinue = false;
+        if( ( pressed & XINPUT_GAMEPAD_A ) && !( pressed & XINPUT_GAMEPAD_B ) )
+        {
+            if( m_upNextContinue )
+                m_host->CancelUpNext();
+            else
+                m_host->PlayNextEpisode();
+            return;
+        }
     }
 
     // Up toggles the timeline, Down hides it, any other input shows it.
@@ -282,10 +302,11 @@ void PlayerScreen::Render( const D3DRECT& safe, float renderMs )
         return;
     }
     bool buffering = m_player->IsBuffering();
+    const bool upNext = !BlocksUpNext() && !buffering && !m_host->UpNextTitle().empty();
     bool visible = !m_menuOpen && ( ( !m_osdHidden && ( now - m_osdTick < OSD_HIDE_MS || m_player->IsPaused() ) ) ||
                                     m_seekPending || buffering );
     // Subtitles move up above the controls while they're showing.
-    m_host->DrawOverlay( visible ? (float)safe.y2 - 240.0f : (float)safe.y2 - 28.0f );
+    m_host->DrawOverlay( (float)safe.y2 - ( visible ? 240.0f : upNext ? 176.0f : 28.0f ) );
     if( m_host->ShowStats() )
         RenderStats( renderMs );
     if( !m_notice.empty() && now - m_noticeTick < 2000 && !m_menuOpen )
@@ -305,6 +326,11 @@ void PlayerScreen::Render( const D3DRECT& safe, float renderMs )
     if( m_menuOpen )
     {
         RenderMenu();
+        return;
+    }
+    if( upNext )
+    {
+        RenderUpNext( safe );
         return;
     }
     if( !visible )
@@ -384,6 +410,32 @@ void PlayerScreen::Render( const D3DRECT& safe, float renderMs )
     m_font->DrawText( 0, ty + 40, COLOR_DIM, m_seekPending ?
                       L"Left/Right  Move (hold = faster)      A  Jump here      B  Cancel" :
                       L"Left/Right  Seek      A  Pause      LB/RB  5 min      Down  Hide      X  Aspect      Y  Options      B  Back" );
+    m_font->End();
+}
+
+void PlayerScreen::RenderUpNext( const D3DRECT& safe )
+{
+    const float width = 470, height = 138;
+    const float left = (float)safe.x2 - width;
+    const float top = (float)safe.y2 - height;
+    const float x = left - safe.x1;
+    const float y = top - safe.y1;
+
+    Draw::Rect( left, top, (float)safe.x2, (float)safe.y2, 0xEE141414 );
+    const float focus = top + ( m_upNextWasVisible && m_upNextContinue ? 96 : 62 );
+    Draw::Frame( left + 12, focus, (float)safe.x2 - 12, focus + 32, 2, m_accent );
+
+    wchar_t heading[64];
+    const int seconds = m_host->UpNextSeconds();
+    if( seconds >= 0 )
+        swprintf_s( heading, L"Up Next in %d s", seconds );
+    else
+        wcscpy_s( heading, L"Up Next" );
+    m_font->Begin();
+    m_font->DrawText( x + 22, y + 8, m_accent, heading );
+    m_font->DrawText( x + 22, y + 33, COLOR_TEXT, m_host->UpNextTitle().c_str(), FONT_TRUNCATED, width - 44 );
+    m_font->DrawText( x + 22, y + 65, COLOR_TEXT, L"Play Next" );
+    m_font->DrawText( x + 22, y + 99, COLOR_TEXT, L"Continue Watching" );
     m_font->End();
 }
 

@@ -27,6 +27,7 @@
 #include "Report.h"
 #include "Quality.h"
 #include "PlayerScreen.h"
+#include "UpNextTimer.h"
 #include "player/Subtitles.h"
 #ifdef GPUPLAYER
 // Multiplex GPU build (MultiplexGpu.vcxproj, work in progress): H.264 decodes on the GPU like the
@@ -155,6 +156,7 @@ private:
     Plex::Client*      m_client;
     Browser            m_browser;
     TaskQueue          m_api;           // background Plex requests for the browser
+    TaskQueue          m_episodeApi;    // do not delay stream start or timeline reporting
     ImageCache         m_images;
     UserSettings       m_settings;
     bool               m_sessionReady;  // signed in, connected, browser showing
@@ -207,7 +209,9 @@ private:
     int                m_startGeneration;
     int                m_episodeGeneration;
     bool               m_nextRequested;
-    Plex::Media        m_nextEpisode;   // bumps on every start/cancel; stale callbacks see a different value
+    Plex::Media        m_nextEpisode;
+    std::wstring       m_nextTitle;
+    UpNextTimer        m_upNext;   // bumps on every start/cancel; stale callbacks see a different value
     std::wstring       m_restartMessage;
 
     // PlayerHost
@@ -228,6 +232,10 @@ private:
     virtual MenuMove     Back( int page );
     virtual void         SliderStep( int page, int step );
     virtual void         AspectChanged();
+    virtual const std::wstring& UpNextTitle() const;
+    virtual int          UpNextSeconds() const;
+    virtual void         PlayNextEpisode() { AdvanceEpisode(); }
+    virtual void         CancelUpNext() { m_upNext.Cancel(); }
     virtual void         DrawOverlay( float bottom );
     void                 LoadSubtitleFile( const std::string& key, int generation );
 
@@ -312,6 +320,7 @@ HRESULT PlexApp::Initialize()
 
     static const DWORD apiCpu[1] = { 1 };
     m_api.Start( apiCpu, 1 );
+    m_episodeApi.Start( apiCpu, 1 );
     m_images.Startup( m_pd3dDevice );
     BrowserHost host;
     host.play = [this]( const Plex::Item& item, double start ) { PlayItem( item, start ); };
@@ -671,6 +680,7 @@ HRESULT PlexApp::Update()
         FinishJob();
 
     Pad* pad = ReadPads();
+    m_episodeApi.Pump( 1 );
 
     Guard_Beat();
 
@@ -745,6 +755,12 @@ HRESULT PlexApp::Update()
         {
             Log::Write( "Playback gave up: %s", m_player.Error().c_str() );
             m_browser.Toast( L"Playback failed: " + Widen( m_player.Error() ) );
+        }
+        if( m_player.FinishedNaturally() && m_upNext.ShouldAdvance( m_settings.autoPlayNext, true ) &&
+            m_nextEpisode.ok && !( pressed & ( XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK ) ) )
+        {
+            AdvanceEpisode();
+            return S_OK;
         }
         FinishPlayback();
         m_browser.Refresh();
@@ -979,6 +995,7 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
     m_playMedia = media;
     m_playTitle = media.title;
     m_screen.Reset();
+    RequestNextEpisode();
     std::vector<std::string> urls;
     std::vector<std::wstring> labels;
 
@@ -1121,6 +1138,7 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
 
 void PlexApp::RestartPlayback( double position, bool selectStreams, const std::wstring& message )
 {
+    m_upNext.Rebase();
     m_restartMessage = message;
     m_restarting = true;
     m_player.Stop();
@@ -1147,9 +1165,11 @@ void PlexApp::RestartPlayback( double position, bool selectStreams, const std::w
 void PlexApp::ResetNextEpisode()
 {
     ++m_episodeGeneration;
-    m_api.Cancel( -1 );
+    m_episodeApi.Cancel( 0 );
     m_nextRequested = false;
     m_nextEpisode = Plex::Media();
+    m_nextTitle.clear();
+    m_upNext.Reset();
 }
 
 void PlexApp::RequestNextEpisode()
@@ -1162,13 +1182,18 @@ void PlexApp::RequestNextEpisode()
     const Plex::EpisodeOrder current = m_playMedia.episodeOrder;
     Plex::Client client = *m_client;
     std::shared_ptr<Plex::Media> result( new Plex::Media );
-    m_api.Post( [client, current, maxHeight, result]() mutable {
+    m_episodeApi.Post( [client, current, maxHeight, result]() mutable {
                     *result = client.GetNextEpisode( current, maxHeight );
                 },
                 [this, generation, result]() {
-                    if( generation == m_episodeGeneration )
+                    if( generation == m_episodeGeneration && result->ok )
+                    {
                         m_nextEpisode = *result;
-                }, -1 );
+                        wchar_t number[48];
+                        swprintf_s( number, L"S%d E%d  ", result->episodeOrder.season, result->episodeOrder.episode );
+                        m_nextTitle = number + result->episodeTitle;
+                    }
+                } );
 }
 
 void PlexApp::FinishPlayback()
@@ -1271,6 +1296,7 @@ void PlexApp::SwitchUser( const std::string& token, const std::wstring& name )
 //--------------------------------------------------------------------------------------
 void PlexApp::Seek( double target )
 {
+    m_upNext.Rebase();
     if( !m_transcoding )
         m_player.SeekAbsolute( target );
     else
@@ -1305,6 +1331,7 @@ void PlexApp::Leave()
 
 void PlexApp::CancelStart()
 {
+    m_upNext.Cancel();
     m_restarting = false;
     ++m_startGeneration;
 }
@@ -1344,8 +1371,6 @@ void PlexApp::UpdatePlayer( Pad* pad )
     if( m_player.IsActive() )
         m_lastPosition = m_player.Position();
     m_player.Update();
-    if( m_player.IsActive() && !m_player.IsBuffering() )
-        RequestNextEpisode();
 
     // benchmark=N: play N seconds and log totals; -N: decode-only speed test.
     static DWORD s_benchStart = 0;
@@ -1424,7 +1449,31 @@ void PlexApp::UpdatePlayer( Pad* pad )
     if( m_cfg.testOsd && m_player.IsActive() )
         m_screen.ShowFakeSeek( m_player.Position() + 754 );
 
+    const int episode = m_episodeGeneration;
     m_screen.Update( pad );
+    if( episode != m_episodeGeneration || !m_player.IsActive() || m_restarting || !m_nextEpisode.ok )
+        return;
+    const bool ready = !m_player.IsBuffering() && !m_screen.BlocksUpNext();
+    const double duration = m_transcoding ? m_playMedia.duration : m_player.Duration();
+    m_upNext.Update( m_player.Position(), duration > 0 ? duration : m_playMedia.duration,
+                     m_playMedia.creditsStart, ready, !m_player.IsPaused(), GetTickCount() );
+    if( ready && !m_player.IsPaused() && m_upNext.ShouldAdvance( m_settings.autoPlayNext, false ) )
+        AdvanceEpisode();
+}
+
+const std::wstring& PlexApp::UpNextTitle() const
+{
+    static const std::wstring empty;
+    return m_upNext.Visible() ? m_nextTitle : empty;
+}
+
+int PlexApp::UpNextSeconds() const
+{
+    if( !m_settings.autoPlayNext )
+        return -1;
+    const double remaining = m_upNext.Remaining();
+    const int seconds = (int)remaining;
+    return seconds + ( remaining > seconds ? 1 : 0 );
 }
 
 void PlexApp::RenderPlayer( const D3DRECT& safe )
