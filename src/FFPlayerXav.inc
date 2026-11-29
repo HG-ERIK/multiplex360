@@ -280,6 +280,7 @@ void FFPlayer::XavUpdate()
         {
             Log::Write( "Playback finished" );
             Stop();
+            m_naturalEnd = true;
             return;
         }
     }

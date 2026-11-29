@@ -123,7 +123,7 @@ class PlexApp : public App, public PlayerHost
 {
 public:
     PlexApp() : m_client( NULL ), m_sessionReady( false ), m_timelineTick( 0 ), m_lastPosition( 0 ),
-                m_transcoding( false ), m_restarting( false ), m_reconnects( 0 ), m_startGeneration( 0 ), m_menuHeight( 720 ),
+                m_transcoding( false ), m_restarting( false ), m_reconnects( 0 ), m_startGeneration( 0 ), m_episodeGeneration( 0 ), m_nextRequested( false ), m_menuHeight( 720 ),
                 m_qualityMode( QUALITY_AUTO ), m_qualityPreset( 1 ), m_burnSubs( false ), m_frameStart( 0 ),
                 m_renderMs( 0 ), m_thread( NULL ), m_notify( NULL ), m_busy( false ), m_showTips( false ), m_pinQrSize( 0 ) {}
 
@@ -187,6 +187,10 @@ private:
 
     void         StartPlayback( const std::string& key, const Plex::Media& media, double offset );
     void         StopPlayback();
+    void         FinishPlayback();
+    void         ResetNextEpisode();
+    void         RequestNextEpisode();
+    void         AdvanceEpisode();
     void         UpdatePlayer( Pad* pad );
 
     // What is playing, so a transcode can be restarted at a new time for seeking.
@@ -200,7 +204,10 @@ private:
     void         RestartPlayback( double position, bool selectStreams, const std::wstring& message );
     bool               m_restarting;
     int                m_reconnects;        // automatic restarts after a lost connection, this video
-    int                m_startGeneration;   // bumps on every start/cancel; stale callbacks see a different value
+    int                m_startGeneration;
+    int                m_episodeGeneration;
+    bool               m_nextRequested;
+    Plex::Media        m_nextEpisode;   // bumps on every start/cancel; stale callbacks see a different value
     std::wstring       m_restartMessage;
 
     // PlayerHost
@@ -629,7 +636,10 @@ void PlexApp::FinishJob()
     if( m_job.kind == Job::MEDIA )
     {
         if( m_job.media.ok )
+        {
+            ResetNextEpisode();
             StartPlayback( m_job.path, m_job.media, m_job.offset );
+        }
         else
             m_browser.Toast( Widen( m_job.media.error ) );
         return;
@@ -736,15 +746,7 @@ HRESULT PlexApp::Update()
             Log::Write( "Playback gave up: %s", m_player.Error().c_str() );
             m_browser.Toast( L"Playback failed: " + Widen( m_player.Error() ) );
         }
-        ReportTimeline( "stopped" );
-        if( m_transcoding && !m_session.empty() )
-        {
-            Plex::Client client = *m_client;
-            std::string session = m_session;
-            m_api.Post( [client, session]() mutable { client.StopTranscode( session ); }, std::function<void()>() );
-        }
-        m_transcoding = false;
-        m_playKey.clear();
+        FinishPlayback();
         m_browser.Refresh();
     }
 
@@ -973,6 +975,7 @@ void PlexApp::StartPlayback( const std::string& key, const Plex::Media& media, d
     int generation = ++m_startGeneration;
 
     m_playKey = key;
+    m_lastPosition = offset;
     m_playMedia = media;
     m_playTitle = media.title;
     m_screen.Reset();
@@ -1141,8 +1144,68 @@ void PlexApp::RestartPlayback( double position, bool selectStreams, const std::w
                 } );
 }
 
+void PlexApp::ResetNextEpisode()
+{
+    ++m_episodeGeneration;
+    m_api.Cancel( -1 );
+    m_nextRequested = false;
+    m_nextEpisode = Plex::Media();
+}
+
+void PlexApp::RequestNextEpisode()
+{
+    if( m_nextRequested || m_cfg.benchmark || !m_playMedia.episodeOrder.Numbered() )
+        return;
+    m_nextRequested = true;
+    const int generation = m_episodeGeneration;
+    const int maxHeight = DirectMaxHeight( m_settings.directMax );
+    const Plex::EpisodeOrder current = m_playMedia.episodeOrder;
+    Plex::Client client = *m_client;
+    std::shared_ptr<Plex::Media> result( new Plex::Media );
+    m_api.Post( [client, current, maxHeight, result]() mutable {
+                    *result = client.GetNextEpisode( current, maxHeight );
+                },
+                [this, generation, result]() {
+                    if( generation == m_episodeGeneration )
+                        m_nextEpisode = *result;
+                }, -1 );
+}
+
+void PlexApp::FinishPlayback()
+{
+    ReportTimeline( "stopped" );
+    if( m_transcoding && !m_session.empty() )
+    {
+        Plex::Client client = *m_client;
+        std::string session = m_session;
+        m_api.Post( [client, session]() mutable { client.StopTranscode( session ); }, std::function<void()>() );
+    }
+    m_transcoding = false;
+    m_session.clear();
+    m_playKey.clear();
+    ResetNextEpisode();
+}
+
+void PlexApp::AdvanceEpisode()
+{
+    if( !m_nextEpisode.ok || m_playKey.empty() || m_restarting )
+        return;
+    const Plex::Media next = m_nextEpisode;
+    StopPlayback();
+    FinishPlayback();
+    m_reconnects = 0;
+    StartPlayback( "/library/metadata/" + next.ratingKey, next, 0.0 );
+    if( m_playKey.empty() )
+    {
+        m_browser.Toast( L"Could not start the next episode" );
+        m_browser.Refresh();
+    }
+}
+
 void PlexApp::StopPlayback()
 {
+    if( m_player.IsActive() )
+        m_lastPosition = m_player.Position();
     m_player.Stop();
 }
 
@@ -1278,7 +1341,11 @@ std::wstring PlexApp::StatsMode() const
 
 void PlexApp::UpdatePlayer( Pad* pad )
 {
+    if( m_player.IsActive() )
+        m_lastPosition = m_player.Position();
     m_player.Update();
+    if( m_player.IsActive() && !m_player.IsBuffering() )
+        RequestNextEpisode();
 
     // benchmark=N: play N seconds and log totals; -N: decode-only speed test.
     static DWORD s_benchStart = 0;

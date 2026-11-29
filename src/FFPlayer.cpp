@@ -167,7 +167,7 @@ FFPlayer::FFPlayer()
       m_audioBasePts( 0 ), m_audioStarted( 0 ), m_quit( 0 ), m_seekRequest( 0 ), m_seekTarget( 0 ),
       m_flushing( 0 ), m_decodersParked( 0 ), m_current( 0 ), m_stream( NULL ), m_subWanted( -1 ), m_subChanged( 0 ), m_file( INVALID_HANDLE_VALUE ), m_streamPos( 0 ),
       m_streamSize( -1 ), m_media( NULL ), m_hasAudio( false ), m_hasVideo( false ), m_lastShowTick( 0 ), m_duration( 0 ), m_startSeconds( 0 ), m_timeOffset( 0 ),
-      m_active( false ), m_opened( 0 ), m_ended( 0 ), m_paused( false ), m_wallStart( 0 ), m_wallBase( 0 ),
+      m_active( false ), m_naturalEnd( false ), m_opened( 0 ), m_ended( 0 ), m_paused( false ), m_wallStart( 0 ), m_wallBase( 0 ),
       m_lastPts( 0 ), m_decoded( 0 ), m_dropped( 0 ), m_shown( 0 ), m_catchups( 0 ), m_bytesRead( 0 ), m_skippingB( false ), m_catchLevel( 0 ), m_seekFloor( -1.0 ), m_reachingFloor( 0 ), m_speedTest( false ),
       m_aspect( ASPECT_AUTO ), m_pixelAspect( 1.0 ), m_tvAspect( 16.0f / 9.0f ), m_screenSaverOff( false ), m_connectionLost( 0 ),
       m_statsTick( 0 )
@@ -297,6 +297,7 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
     m_info.clear();
     m_videoW = m_videoH = 0;
     m_quit =m_seekRequest = m_flushing = m_decodersParked = 0;
+    m_naturalEnd = false;
     m_opened = m_ended = m_audioStarted = 0;
     m_paused = false;
     m_haveFrame = false;
@@ -332,6 +333,7 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
 
 void FFPlayer::Stop()
 {
+    m_naturalEnd = false;
     SyncTest( false );
     if( !m_active )
         return;
@@ -1265,6 +1267,7 @@ void FFPlayer::Update()
             else
                 Log::Write( "Playback finished" );
             Stop();
+            m_naturalEnd = m_error.empty();
             return;
         }
     }
