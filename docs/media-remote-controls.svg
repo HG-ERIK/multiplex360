@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 1040" width="1160" height="1040" role="img" aria-labelledby="title description">
+  <title id="title">Multiplex 360 media remote controls</title>
+  <desc id="description">The short white Xbox 360 Universal Media Remote with callouts for browsing, playback, system controls, and buttons without a Multiplex 360 action.</desc>
+  <style>
+    text { font-family: Segoe UI, Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .detail { font-size: 16px; fill: #57606a; }
+    .playback { fill: #a54800; }
+    .system { fill: #57606a; }
+    .label { font-size: 12px; font-weight: 700; text-anchor: middle; }
+    .key { fill: #eaeef2; stroke: #8c959f; stroke-width: 2; }
+    .symbol { fill: #343b43; }
+    .leader { fill: none; stroke: #c4610b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .muted { stroke: #8c959f; stroke-dasharray: 4 5; }
+  </style>
+
+  <rect width="1160" height="1040" rx="18" fill="#f6f8fa"/>
+  <text x="580" y="58" text-anchor="middle" font-size="34" font-weight="700">Multiplex 360 media remote controls</text>
+  <text x="580" y="88" text-anchor="middle" font-size="18" class="system">Xbox 360 Universal Media Remote</text>
+  <text x="580" y="113" text-anchor="middle" font-size="16" class="system">Browsing &#183; <tspan class="playback" font-weight="600">While watching</tspan> &#183; <tspan>Dashed lines mark system or unmapped buttons</tspan></text>
+
+  <!-- Front view of the short white remote in the reference photo. -->
+  <path d="M481 152 H679 Q718 152 718 193 L706 905 Q706 980 641 991 H519 Q454 980 454 905 L442 193 Q442 152 481 152 Z"
+        fill="#fff" stroke="#8c959f" stroke-width="3"/>
+
+  <g class="key">
+    <circle cx="489" cy="230" r="18"/><circle cx="671" cy="230" r="18"/>
+    <circle cx="580" cy="222" r="34" fill="#d0d7de"/>
+    <circle cx="550" cy="302" r="23"/><circle cx="610" cy="302" r="23"/>
+    <circle cx="499" cy="356" r="20"/><circle cx="661" cy="356" r="20"/>
+    <circle cx="580" cy="389" r="32"/>
+    <circle cx="499" cy="426" r="20"/><circle cx="661" cy="426" r="20"/>
+    <rect x="469" y="474" width="68" height="30" rx="14"/><rect x="623" y="474" width="68" height="30" rx="14"/>
+    <rect x="548" y="512" width="64" height="38" rx="15"/>
+    <rect x="468" y="551" width="61" height="29" rx="14"/><rect x="631" y="551" width="61" height="29" rx="14"/>
+    <rect x="555" y="887" width="50" height="30" rx="7"/>
+    <rect x="556" y="946" width="48" height="26" rx="12"/>
+  </g>
+  <g class="symbol">
+    <path d="m481 231 8-10 8 10z M481 234 h16 v2 h-16z"/>
+    <path d="M666 225 a8 8 0 1 0 10 0 M671 219 v10" fill="none" stroke="#343b43" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M562 205 Q580 208 598 205 Q587 209 584 217 Q594 230 600 244 Q588 231 580 224 Q572 231 560 244 Q566 230 576 217 Q573 209 562 205" fill="#478331"/>
+    <rect x="542" y="294" width="16" height="16"/>
+    <path d="M602 293h5v18h-5z M613 293h5v18h-5z"/>
+    <path d="m489 356 9-8v16z m9 0 9-8v16z M653 348l9 8-9 8z m9 0 9 8-9 8z"/>
+    <path d="M572 374l24 15-24 15z"/>
+    <path d="M490 418h2v16h-2z m4 8 10-8v16z M655 418l10 8-10 8z M667 418h2v16h-2z"/>
+  </g>
+  <g class="label">
+    <text x="489" y="262">OPEN/CLOSE</text><text x="671" y="262">ON/OFF</text>
+    <text x="503" y="493">DISPLAY</text><text x="657" y="493">TITLE</text>
+    <text x="580" y="529">DVD<tspan x="580" dy="13">MENU</tspan></text>
+    <text x="498" y="570">BACK</text><text x="661" y="570">INFO</text>
+    <text x="580" y="907" fill="#478331">START</text><text x="580" y="964" fill="#b22c29">REC</text>
+  </g>
+
+  <g transform="translate(580 686)">
+    <g class="key">
+      <path id="direction" d="M-49 -65 Q0 -96 49 -65 Q55 -61 49 -55 L26 -32 Q0 -46 -26 -32 L-49 -55 Q-55 -61 -49 -65Z"/>
+      <use href="#direction" transform="rotate(90)" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#direction"/>
+      <use href="#direction" transform="rotate(180)" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#direction"/>
+      <use href="#direction" transform="rotate(270)" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#direction"/>
+      <circle r="35"/>
+    </g>
+    <g class="symbol">
+      <path d="m-8 -64 8-9 8 9z M64 -8l9 8-9 8z M-8 64h16l-8 9z M-64 -8v16l-9-8z"/>
+    </g>
+    <text y="7" text-anchor="middle" font-size="20" font-weight="700">OK</text>
+  </g>
+
+  <g text-anchor="middle" font-size="19" font-weight="700">
+    <circle cx="490" cy="797" r="20" fill="#f0c43a"/><text x="490" y="804">Y</text>
+    <circle cx="546" cy="828" r="20" fill="#2f6fd1"/><text x="546" y="835" style="fill:#fff">X</text>
+    <circle cx="614" cy="828" r="20" fill="#3f9b3a"/><text x="614" y="835" style="fill:#fff">A</text>
+    <circle cx="670" cy="797" r="20" fill="#d1352b"/><text x="670" y="804" style="fill:#fff">B</text>
+  </g>
+
+  <g class="leader">
+    <path class="muted" d="M371 215 H444 L474 221 M789 208 H713 L688 222 M580 152 V187"/>
+    <path d="M371 300 H526 M789 300 H634 M371 356 H478 M789 353 H682"/>
+    <path d="M789 399 H723 L704 386 H613"/>
+    <path d="M371 425 H478 M789 454 H720 L681 432"/>
+    <path d="M789 492 H692" class="muted"/>
+    <path d="M371 487 H468 M789 531 H613 M371 566 H467 M789 581 H716 L693 567"/>
+    <path d="M371 664 H478 L501 678 M789 665 H662 L630 648 L607 663"/>
+    <path d="M371 793 H469 M371 861 H482 L527 835 M789 788 H718 L690 794 M789 838 H681 L635 829"/>
+    <path class="muted" d="M371 938 H486 L555 911 M789 950 H675 L605 958"/>
+  </g>
+
+  <text x="580" y="143" text-anchor="middle" class="detail">Xbox Guide &#183; System control</text>
+
+  <g text-anchor="end">
+    <text x="359" y="210" class="heading">Open / Close</text><text x="359" y="232" class="detail">Console disc tray</text>
+    <text x="359" y="295" class="heading">Stop</text><text x="359" y="317" class="detail playback">Stop and return to browsing</text>
+    <text x="359" y="351" class="heading">Seek back</text><text x="359" y="373" class="detail playback">Hold to seek faster</text>
+    <text x="359" y="420" class="heading">Skip back</text><text x="359" y="442" class="detail playback">Back 5 minutes</text>
+    <text x="359" y="482" class="heading">Display</text><text x="359" y="504" class="detail playback">Cycle aspect ratio</text>
+    <text x="359" y="561" class="heading">Back</text><text x="359" y="583" class="detail">Same as B</text>
+    <text x="359" y="659" class="heading">D-pad</text>
+    <text x="359" y="681" class="detail">Navigate &#183; Left opens the sidebar</text>
+    <text x="359" y="702" class="detail playback">Left / Right seek &#183; Up toggles timeline</text>
+    <text x="359" y="723" class="detail playback">Down hides timeline</text>
+    <text x="359" y="788" class="heading">Y</text><text x="359" y="809" class="detail">Refresh Home or show reviews</text><text x="359" y="829" class="detail playback">Open or close playback options</text>
+    <text x="359" y="857" class="heading">X</text><text x="359" y="878" class="detail">Episodes &#183; Play from start</text><text x="359" y="898" class="detail playback">Cycle aspect ratio</text>
+    <text x="359" y="933" class="heading">Start</text><text x="359" y="955" class="detail">Unmapped in Multiplex 360</text>
+  </g>
+  <g>
+    <text x="801" y="203" class="heading">On / Off</text><text x="801" y="225" class="detail">Console power</text>
+    <text x="801" y="295" class="heading">Pause</text><text x="801" y="317" class="detail playback">Pause playback</text>
+    <text x="801" y="348" class="heading">Seek forward</text><text x="801" y="370" class="detail playback">Hold to seek faster</text>
+    <text x="801" y="394" class="heading">Play</text><text x="801" y="416" class="detail">Play or resume selected movie or episode</text>
+    <text x="801" y="437" class="detail playback">Resume playback</text>
+    <text x="801" y="455" class="heading">Skip forward</text><text x="801" y="477" class="detail playback">Forward 5 minutes</text>
+    <text x="801" y="499" class="heading">Title</text><text x="801" y="521" class="detail">Unmapped in Multiplex 360</text>
+    <text x="801" y="548" class="heading">DVD Menu</text><text x="801" y="570" class="detail playback">Open or close playback options</text>
+    <text x="801" y="600" class="heading">Info</text><text x="801" y="622" class="detail playback">Toggle and save Stats for Nerds</text>
+    <text x="801" y="660" class="heading">OK</text><text x="801" y="682" class="detail">Select or open &#183; Same as A</text>
+    <text x="801" y="783" class="heading">B</text><text x="801" y="805" class="detail">Go back</text><text x="801" y="826" class="detail playback">Cancel seek, hide timeline or leave</text>
+    <text x="801" y="854" class="heading">A</text><text x="801" y="876" class="detail">Select or open</text>
+    <text x="801" y="897" class="detail playback">Pause / resume or confirm a seek</text>
+    <text x="801" y="945" class="heading">Record</text><text x="801" y="967" class="detail">Unmapped in Multiplex 360</text>
+  </g>
+</svg>
