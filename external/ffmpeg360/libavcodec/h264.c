@@ -1,4 +1,4 @@
-﻿/*
+/*
  * H.26L/H.264/AVC/JVT/14496-10/... decoder
  * Copyright (c) 2003 Michael Niedermayer <michaelni@gmx.at>
  *
@@ -3572,6 +3572,7 @@ AVCodec h264_vdpau_decoder = {
 };
 #endif
 
+#ifdef MULTIPLEX_H264_MOTION_DUMP
 /* ---- Test recorder for the own-decoder experiments (src/gpumath): motion compensation of one picture ---- */
 #include "../../../src/gpumath/MotionDump.h"
 
@@ -3723,3 +3724,4 @@ void ff_h264_mc_record( MotionDump* md )
     memset( (void*)g_refPtr, 0, sizeof( g_refPtr ) );
     ff_h264_mc_hook = MotionDumpHook;
 }
+#endif /* MULTIPLEX_H264_MOTION_DUMP */
