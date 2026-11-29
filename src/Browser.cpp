@@ -5,6 +5,7 @@
 #include <map>
 #include "App.h"
 #include "Browser.h"
+#include "LibraryGrid.h"
 #include "Quality.h"
 #include "Draw.h"
 #include "Log.h"
@@ -28,8 +29,12 @@ namespace
     const float TOP_Y       = 56.0f;
 
     const float HUB_POSTER_W = 150.0f, HUB_POSTER_H = 225.0f, HUB_GAP = 22.0f, HUB_ROW_H = 345.0f;
-    const int   GRID_COLS    = 6;
-    const float GRID_POSTER_W = 130.0f, GRID_POSTER_H = 195.0f, GRID_ROW_H = 258.0f;
+    LibraryGrid GridLayout()
+    {
+        const D3DRECT safe = SafeArea();
+        const int columns = ScreenWidth() * 3 <= ( safe.y2 + safe.y1 ) * 4 ? 4 : 6;
+        return LibraryGrid( CONTENT_X, (float)safe.x2, TOP_Y + 52, (float)safe.y2, columns );
+    }
     const int   LIBRARY_PAGE = 120;
 
     const DWORD REPEAT_DELAY_MS = 380, REPEAT_RATE_MS = 110;
@@ -729,7 +734,11 @@ void Browser::UpdateGrid( Screen& s, WORD pressed )
             m_sidebarFocus = true;
         return;
     }
-    int col = s.sel % GRID_COLS;
+    const LibraryGrid layout = GridLayout();
+    if( !layout.rows )
+        return;
+    s.sel = Clamp( s.sel, 0, count - 1 );
+    int col = s.sel % layout.columns;
     if( pressed & XINPUT_GAMEPAD_DPAD_RIGHT ) s.sel = Clamp( s.sel + 1, 0, count - 1 );
     if( pressed & XINPUT_GAMEPAD_DPAD_LEFT )
     {
@@ -738,17 +747,13 @@ void Browser::UpdateGrid( Screen& s, WORD pressed )
         else
             --s.sel;
     }
-    if( pressed & XINPUT_GAMEPAD_DPAD_DOWN )  s.sel = Clamp( s.sel + GRID_COLS, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_DPAD_UP )    s.sel = Clamp( s.sel - GRID_COLS, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ) s.sel = Clamp( s.sel + GRID_COLS * 3, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_LEFT_SHOULDER )  s.sel = Clamp( s.sel - GRID_COLS * 3, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_DPAD_DOWN )  s.sel = Clamp( s.sel + layout.columns, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_DPAD_UP )    s.sel = Clamp( s.sel - layout.columns, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ) s.sel = Clamp( s.sel + layout.columns * 3, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_LEFT_SHOULDER )  s.sel = Clamp( s.sel - layout.columns * 3, 0, count - 1 );
 
-    int row = s.sel / GRID_COLS;
-    if( row < s.scroll )
-        s.scroll = row;
-    if( row > s.scroll + 1 )
-        s.scroll = row - 1;
-    if( s.sel > count - GRID_COLS * 3 )
+    s.scroll = layout.ScrollFor( s.sel, count, s.scroll );
+    if( s.sel > count - layout.columns * 3 )
         LoadLibrary( s, true );
 
     if( pressed & XINPUT_GAMEPAD_A )
@@ -1254,23 +1259,25 @@ void Browser::RenderGrid( Screen& s )
     }
     wchar_t count[32];
     swprintf_s( count, L"%d / %d", s.sel + 1, s.total );
-    Text( m_font, CONTENT_R, TOP_Y, C_DIM, count, 0.9f, FONT_RIGHT );
+    Text( m_font, (float)SafeArea().x2, TOP_Y, C_DIM, count, 0.9f, FONT_RIGHT );
 
-    float cellW = ( CONTENT_R - CONTENT_X ) / GRID_COLS;
-    float top = TOP_Y + 52;
-    for( int i = s.scroll * GRID_COLS; i < (int)s.items.size(); ++i )
+    const LibraryGrid layout = GridLayout();
+    if( !layout.rows )
+        return;
+    s.scroll = layout.ScrollFor( s.sel, (int)s.items.size(), s.scroll );
+    for( int i = s.scroll * layout.columns; i < (int)s.items.size(); ++i )
     {
-        int row = i / GRID_COLS - s.scroll;
-        if( row > 2 )
+        int row = i / layout.columns - s.scroll;
+        if( row >= layout.rows )
             break;
-        float px = CONTENT_X + ( i % GRID_COLS ) * cellW;
-        float py = top + row * GRID_ROW_H;
+        float px = layout.left + ( i % layout.columns ) * layout.pitch;
+        float py = layout.top + row * layout.rowHeight;
         bool focused = !m_sidebarFocus && i == s.sel;
         const Plex::Item& it = s.items[i];
-        Poster( it, px, py, GRID_POSTER_W, GRID_POSTER_H, focused );
-        Text( m_font, px, py + GRID_POSTER_H + 8, focused ? C_TEXT : C_DIM, it.title, 0.8f, 0, GRID_POSTER_W );
+        Poster( it, px, py, layout.posterWidth, layout.posterHeight, focused );
+        Text( m_font, px, py + layout.posterHeight + 8, focused ? C_TEXT : C_DIM, it.title, 0.8f, 0, layout.posterWidth );
         if( focused )
-            Text( m_font, px, py + GRID_POSTER_H + 28, C_FAINT, it.subtitle, 0.75f, 0, GRID_POSTER_W );
+            Text( m_font, px, py + layout.posterHeight + 28, C_FAINT, it.subtitle, 0.75f, 0, layout.posterWidth );
     }
 }
 
