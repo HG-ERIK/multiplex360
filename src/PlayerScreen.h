@@ -66,7 +66,7 @@ public:
     virtual const std::wstring& UpNextTitle() const = 0;
     virtual int          UpNextSeconds() const = 0;   // -1 for manual playback
     virtual void         PlayNextEpisode() = 0;
-    virtual void         CancelUpNext() = 0;
+    virtual void         ContinueWatching() = 0;
     virtual void         AspectChanged() {}                 // X changed the aspect mode: save it
 };
 

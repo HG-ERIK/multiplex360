@@ -235,7 +235,7 @@ private:
     virtual const std::wstring& UpNextTitle() const;
     virtual int          UpNextSeconds() const;
     virtual void         PlayNextEpisode() { AdvanceEpisode(); }
-    virtual void         CancelUpNext() { m_upNext.Cancel(); }
+    virtual void         ContinueWatching() { m_upNext.ContinueWatching(); }
     virtual void         DrawOverlay( float bottom );
     void                 LoadSubtitleFile( const std::string& key, int generation );
 

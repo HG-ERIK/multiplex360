@@ -8,18 +8,19 @@ public:
 
     void Reset()
     {
-        visible = cancelled = running = false;
+        visible = dismissed = cancelled = running = false;
         remaining = lastPosition = 0;
         lastTick = 0;
     }
 
+    void ContinueWatching() { dismissed = true; visible = false; }
     void Cancel() { cancelled = true; visible = false; }
     void Rebase() { running = false; }
 
     void Update( double position, double duration, double creditsStart,
                  bool ready, bool playing, unsigned tick )
     {
-        if( cancelled || !ready )
+        if( dismissed || cancelled || !ready )
         {
             Rebase();
             return;
@@ -72,7 +73,7 @@ public:
     double Remaining() const { return remaining; }
 
 private:
-    bool visible, cancelled, running;
+    bool visible, dismissed, cancelled, running;
     double remaining, lastPosition;
     unsigned lastTick;
 };

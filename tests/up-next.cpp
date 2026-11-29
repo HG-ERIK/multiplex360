@@ -84,6 +84,10 @@ static void TestCountdown()
         timer.Update( 154 + i, 160, 70, true, true, 25000 + i * 1000 );
     assert( timer.Remaining() == 0 && timer.ShouldAdvance( true, false ) );
     assert( !timer.ShouldAdvance( false, true ) );
+    timer.ContinueWatching();
+    timer.Update( 159, 160, 70, true, true, 32500 );
+    assert( !timer.Visible() && !timer.ShouldAdvance( true, false ) );
+    assert( timer.ShouldAdvance( true, true ) && !timer.ShouldAdvance( false, true ) );
     timer.Cancel();
     timer.Update( 159, 160, 70, true, true, 33000 );
     assert( !timer.Visible() && !timer.ShouldAdvance( true, true ) );

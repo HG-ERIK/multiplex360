@@ -11,11 +11,12 @@ buffering, seeking or opening playback options suspends the countdown. Seeking
 before the trigger hides the card and resets the countdown.
 
 Press **A** to choose **Play Next**, or use **Down** to highlight
-**Continue Watching** and press **A** to cancel for this episode. **Up** returns
+**Continue Watching** and press **A** to dismiss the card and watch to the end. **Up** returns
 focus to Play Next. **Start** still toggles pause and Left/Right still seek.
 A supported media remote's **OK** uses the same A action when remote support is
 present. Stopping or leaving playback does not advance. At natural completion,
-an already resolved next episode can still start when Auto Play is on.
+an already resolved next episode can start when Auto Play is on, including
+after Continue Watching. With Auto Play off, playback returns to browsing.
 
 The app follows the Plex server's season and episode numbers in the same show,
 including across seasons. Unnumbered items and media the server reports as

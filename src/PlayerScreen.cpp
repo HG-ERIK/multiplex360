@@ -172,7 +172,7 @@ void PlayerScreen::Update( Pad* pad )
         if( ( pressed & XINPUT_GAMEPAD_A ) && !( pressed & XINPUT_GAMEPAD_B ) )
         {
             if( m_upNextContinue )
-                m_host->CancelUpNext();
+                m_host->ContinueWatching();
             else
                 m_host->PlayNextEpisode();
             return;
