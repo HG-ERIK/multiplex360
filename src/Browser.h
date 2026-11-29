@@ -124,6 +124,7 @@ private:
     // input per screen
     void     UpdateSidebar( WORD pressed );
     void     UpdateHome( Screen& s, WORD pressed );
+    bool     PlaySelection( const Screen& s );
     void     UpdateGrid( Screen& s, WORD pressed );
     void     UpdateDetails( Screen& s, WORD pressed );
     void     UpdateSeason( Screen& s, WORD pressed );
