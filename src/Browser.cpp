@@ -38,7 +38,7 @@ namespace
         // SafeArea is symmetric: its top plus bottom gives the logical screen height.
         const bool normal = ScreenWidth() * 3 <= ( safe.y2 + safe.y1 ) * 4;
         const int columns = configuredColumns ? configuredColumns : ( normal ? 4 : 6 );
-        return LibraryGrid( CONTENT_X, (float)safe.x2, TOP_Y + 52, (float)safe.y2, columns );
+        return LibraryGrid( CONTENT_X, (float)safe.x2, TOP_Y + 52, (float)safe.y2, columns, normal );
     }
     const int   LIBRARY_PAGE = 120;
 

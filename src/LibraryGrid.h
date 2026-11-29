@@ -6,7 +6,7 @@ struct LibraryGrid
     int rows;
     float left, top, pitch, rowHeight, posterWidth, posterHeight;
 
-    LibraryGrid( float x, float right, float y, float bottom, int requestedColumns )
+    LibraryGrid( float x, float right, float y, float bottom, int requestedColumns, bool compactNormal = false )
         : columns( requestedColumns ), rows( 0 ), left( x ), top( y ), pitch( 0 ),
           rowHeight( 0 ), posterWidth( 0 ), posterHeight( 0 )
     {
@@ -21,8 +21,23 @@ struct LibraryGrid
         if( posterWidth <= 0.0f || bottom <= top )
             return;
 
+        float captionSpace = 63.0f;
+        if( compactNormal && columns >= 5 )
+        {
+            // Fit another whole row in 4:3 while preserving captions and focus.
+            // The focused subtitle ends 49 units below the poster.
+            const int targetRows = columns == 7 ? 4 : 3;
+            const float compactCaptionSpace = 54.0f;
+            const float fittingWidth = ( ( bottom - top ) / targetRows - compactCaptionSpace ) / 1.5f;
+            if( fittingWidth >= 48.0f )
+            {
+                captionSpace = compactCaptionSpace;
+                if( posterWidth > fittingWidth )
+                    posterWidth = (float)(int)fittingWidth;
+            }
+        }
         posterHeight = posterWidth * 1.5f;
-        rowHeight = posterHeight + 63.0f; // title, focused subtitle and vertical gap
+        rowHeight = posterHeight + captionSpace;
         rows = (int)( ( bottom - top ) / rowHeight );
         left += ( pitch - posterWidth ) * 0.5f;
     }
