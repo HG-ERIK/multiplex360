@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <wctype.h>
 #include "PlexApi.h"
+#include <algorithm>
 #include "Http.h"
 #include "PlexTv.h"
 #include "Xml.h"
@@ -64,6 +65,64 @@ namespace
             return it.parentTitle;
         }
         return buf;
+    }
+
+    bool MetadataId( const std::string& id )
+    {
+        return !id.empty() && id.find_first_not_of( "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_" )
+                               == std::string::npos;
+    }
+
+    int EpisodeIndex( const Xml::Attributes& a, const char* key )
+    {
+        const std::string value = Attr( a, key );
+        if( value.empty() || value.find_first_not_of( "0123456789" ) != std::string::npos || value.size() > 9 )
+            return -1;
+        return atoi( value.c_str() );
+    }
+
+    Plex::EpisodeOrder ReadEpisodeOrder( const Xml::Attributes& video )
+    {
+        Plex::EpisodeOrder order;
+        if( Attr( video, "type" ) == "episode" )
+        {
+            order.showKey = Attr( video, "grandparentRatingKey" );
+            order.ratingKey = Attr( video, "ratingKey" );
+            if( !MetadataId( order.showKey ) || !MetadataId( order.ratingKey ) )
+                return Plex::EpisodeOrder();
+            order.season = EpisodeIndex( video, "parentIndex" );
+            order.episode = EpisodeIndex( video, "index" );
+        }
+        return order;
+    }
+
+    double MarkerSeconds( const Xml::Attributes& a, const char* key )
+    {
+        const std::string value = Attr( a, key );
+        if( value.empty() || value.find_first_not_of( "0123456789" ) != std::string::npos )
+            return -1;
+        return atof( value.c_str() ) / 1000.0;
+    }
+
+    double CreditsStart( const std::string& xml, double duration )
+    {
+        const std::vector<Xml::Attributes> markers = Xml::FindElements( xml, "Marker" );
+        double latest = -1, final = -1;
+        for( size_t i = 0; i < markers.size(); ++i )
+        {
+            if( Attr( markers[i], "type" ) != "credits" )
+                continue;
+            const double start = MarkerSeconds( markers[i], "startTimeOffset" );
+            const double end = MarkerSeconds( markers[i], "endTimeOffset" );
+            if( !( start > 0 && start < end && end <= duration ) )
+                continue;
+            if( start > latest )
+                latest = start;
+            const std::string last = Attr( markers[i], "final" );
+            if( ( last == "1" || last == "true" ) && start > final )
+                final = start;
+        }
+        return final >= 0 ? final : latest;
     }
 
     Plex::Item ParseItem( const Xml::Attributes& a, bool browsable, const std::string& base )
@@ -318,7 +377,7 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
 {
     Media m;
     std::string xml;
-    Result r = Fetch( key, xml );
+    Result r = Fetch( key + ( key.find( '?' ) == std::string::npos ? "?includeMarkers=1" : "&includeMarkers=1" ), xml );
     if( !r.ok )
     {
         // The server once took over 10 s to answer for a film (2026-11-11); the second try was instant.
@@ -366,8 +425,10 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     Xml::Attributes part = Xml::FindFirst( block, "Part" );
     m.ratingKey = Attr( video, "ratingKey" );
     m.title = WAttr( video, "title" );
+    m.episodeOrder = ReadEpisodeOrder( video );
     if( Attr( video, "type" ) == "episode" )
     {
+        m.episodeTitle = m.title;
         wchar_t buf[48];
         swprintf_s( buf, L"S%d E%d  ", IAttr( video, "parentIndex" ), IAttr( video, "index" ) );
         m.title = WAttr( video, "grandparentTitle" ) + L"  -  " + buf + m.title;
@@ -385,6 +446,12 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     m.height = IAttr( media, "height" );
     m.bitrate = IAttr( media, "bitrate" );
     m.duration = atof( Attr( media, "duration" ).c_str() ) / 1000.0;
+    if( m.episodeOrder.Numbered() )
+    {
+        if( m.duration <= 0 )
+            m.duration = IAttr( video, "duration" ) / 1000.0;
+        m.creditsStart = CreditsStart( xml, m.duration );
+    }
 
     std::vector<Xml::Attributes> streams = Xml::FindElements( block, "Stream" );
     for( size_t i = 0; i < streams.size(); ++i )
@@ -416,6 +483,43 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
                 m.audioCodec.c_str(), m.width, m.height, m.frameRate.c_str(), (unsigned)m.streams.size() );
     m.ok = true;
     return m;
+}
+
+Plex::Media Plex::Client::GetNextEpisode( const EpisodeOrder& current, int maxHeight )
+{
+    if( !current.Numbered() || !MetadataId( current.showKey ) )
+        return Media();
+
+    const std::string path = "/library/metadata/" + current.showKey + "/allLeaves";
+    const int pageSize = 100;
+    std::vector<EpisodeOrder> candidates;
+    for( int start = 0; start < 5000; )
+    {
+        std::string xml;
+        Result r = Fetch( path, xml, start, pageSize );
+        if( !r.ok )
+            return Media();
+        const std::vector<Xml::Attributes> videos = Xml::FindElements( xml, "Video" );
+        for( size_t i = 0; i < videos.size(); ++i )
+        {
+            EpisodeOrder order = ReadEpisodeOrder( videos[i] );
+            if( order.Follows( current ) )
+                candidates.push_back( order );
+        }
+        int total = IAttr( Xml::FindFirst( xml, "MediaContainer" ), "totalSize" );
+        start += (int)videos.size();
+        if( videos.empty() || ( total > 0 ? start >= total : (int)videos.size() < pageSize ) )
+            break;
+    }
+
+    std::stable_sort( candidates.begin(), candidates.end() );
+    for( size_t i = 0; i < candidates.size() && i < 4; ++i )
+    {
+        Media next = GetMedia( "/library/metadata/" + candidates[i].ratingKey, maxHeight );
+        if( next.ok && next.ratingKey == candidates[i].ratingKey && next.episodeOrder.Follows( current ) )
+            return next;
+    }
+    return Media();
 }
 
 bool Plex::Client::SelectStreams( const std::string& partId, int audioStreamId, int subtitleStreamId )
