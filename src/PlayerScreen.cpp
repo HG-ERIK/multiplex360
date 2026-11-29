@@ -94,7 +94,10 @@ void PlayerScreen::Update( Pad* pad )
     m_prevStick = stick;
     DWORD now = GetTickCount();
 
-    const bool remoteStop = ( pad->remotePressed & RemoteBit( REMOTE_STOP ) ) != 0;
+    const unsigned transport = pad->remotePressed;
+    if( transport & RemoteBit( REMOTE_DISPLAY ) )  pressed |= XINPUT_GAMEPAD_X;
+    if( transport & RemoteBit( REMOTE_DVD_MENU ) ) pressed |= XINPUT_GAMEPAD_Y;
+    const bool remoteStop = ( transport & RemoteBit( REMOTE_STOP ) ) != 0;
     // While (re)starting only cancel works.
     if( !m_player->IsActive() )
     {
@@ -111,6 +114,9 @@ void PlayerScreen::Update( Pad* pad )
         m_host->Leave();
         return;
     }
+
+    if( transport & RemoteBit( REMOTE_INFO ) )
+        m_host->ToggleStats();
 
     if( m_host->ShowStats() && !m_cpu->Running() )
         m_cpu->Start();
@@ -166,7 +172,6 @@ void PlayerScreen::Update( Pad* pad )
         return;
     }
 
-    const unsigned transport = pad->remotePressed;
     if( transport & RemoteBit( REMOTE_SEEK_BACK ) )    pressed |= XINPUT_GAMEPAD_DPAD_LEFT;
     if( transport & RemoteBit( REMOTE_SEEK_FORWARD ) ) pressed |= XINPUT_GAMEPAD_DPAD_RIGHT;
     if( transport & RemoteBit( REMOTE_SKIP_BACK ) )    pressed |= XINPUT_GAMEPAD_LEFT_SHOULDER;

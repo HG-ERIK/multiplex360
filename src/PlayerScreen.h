@@ -55,6 +55,7 @@ public:
     virtual std::wstring Tag() const = 0;                   // right of the title, e.g. "Original"
     virtual IDirect3DTexture9* Preview( double ) { return NULL; }
     virtual bool         ShowStats() const = 0;
+    virtual void         ToggleStats() = 0;
     virtual std::wstring StatsMode() const = 0;
     virtual int          Brightness() const = 0;
     virtual void         DrawOverlay( float bottom ) {}     // e.g. subtitles, ending above y = bottom

@@ -18,9 +18,13 @@ namespace
         case VK_PAD_START:  // OK on the Universal Media Remote
         case VK_PAD_A: return REMOTE_SELECT;
         // XDK aliases B with TV and Y with Guide. Use the observed face-button HID codes.
+        case VK_PAD_BACK: return REMOTE_BACK;  // Back on the remote acts like B
         case VK_PAD_B: return key.HidCode == 0x25 ? REMOTE_BACK : REMOTE_ACTION_COUNT;
         case VK_PAD_X: return REMOTE_X;
         case VK_PAD_Y: return key.HidCode == 0x26 ? REMOTE_Y : REMOTE_ACTION_COUNT;
+        case VK_DISPLAY: return REMOTE_DISPLAY;
+        case VK_DVDMENU: return REMOTE_DVD_MENU;
+        case VK_INFO: return REMOTE_INFO;
         case VK_STOP: return REMOTE_STOP;
         case VK_PAUSE: return REMOTE_PAUSE;
         case VK_PLAY: return REMOTE_PLAY;

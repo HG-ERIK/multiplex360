@@ -214,6 +214,7 @@ private:
     virtual std::wstring Tag() const;
     virtual IDirect3DTexture9* Preview( double seconds );
     virtual bool         ShowStats() const { return m_settings.stats; }
+    virtual void         ToggleStats();
     virtual std::wstring StatsMode() const;
     virtual int          Brightness() const { return m_settings.brightness; }
     virtual void         BuildMenu( int page, MenuPage& out );
@@ -1271,6 +1272,12 @@ IDirect3DTexture9* PlexApp::Preview( double seconds )
     return m_images.Get( path, 320, 180 );
 }
 
+void PlexApp::ToggleStats()
+{
+    m_settings.stats = !m_settings.stats;
+    m_settings.Save( "game:\\settings.ini" );
+}
+
 std::wstring PlexApp::StatsMode() const
 {
     return ( m_transcoding ? L"converted by Plex   " : L"direct play   " ) + m_player.DecodeInfo();
@@ -1599,8 +1606,7 @@ MenuMove PlexApp::Choose( int page, int sel )
         case ROW_ASPECT:
             return MenuMove::Open( PAGE_ASPECT, m_settings.aspect );
         case ROW_STATS:
-            m_settings.stats = !m_settings.stats;
-            m_settings.Save( "game:\\settings.ini" );
+            ToggleStats();
             return MenuMove::Stay();
         }
         break;
