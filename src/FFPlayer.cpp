@@ -1258,7 +1258,28 @@ void FFPlayer::Update()
         return;
     }
 
-    if( m_ended && m_opened )
+    bool audioPending = m_hasAudio && !m_audioEof;
+    if( m_opened && !m_flushing && ( m_audioEof || m_ended ) )
+    {
+        if( m_voice )
+        {
+            XAUDIO2_VOICE_STATE audio;
+            m_voice->GetState( &audio );
+            audioPending = audioPending || audio.BuffersQueued != 0;
+        }
+        // Start the tail clock as soon as audio is drained. Waiting for video EOF
+        // can deadlock: the decoder needs a free frame slot before it can reach EOF.
+        if( m_hasAudio && !audioPending && !m_tailClock && !m_paused )
+        {
+            const double clock = Clock();
+            m_wallBase = clock >= m_lastPts ? clock : m_lastPts;
+            m_wallStart = GetTickCount();
+            m_tailClock = true;
+            Log::Write( "Playback tail clock started (video EOF %d)", m_ended ? 1 : 0 );
+        }
+    }
+
+    if( m_ended && m_opened && !m_flushing )
     {
         bool pending = false;
         for( int i = 0; i < FRAME_COUNT; ++i )
@@ -1267,22 +1288,6 @@ void FFPlayer::Update()
         if( m_g )
             pending = m_g->qn > 0;
 #endif
-        bool audioPending = m_hasAudio && !m_audioEof;
-        if( m_voice )
-        {
-            XAUDIO2_VOICE_STATE audio;
-            m_voice->GetState( &audio );
-            audioPending = audioPending || audio.BuffersQueued != 0;
-        }
-        // After the final audio buffer, queued video can still lie ahead of the audio clock.
-        // Present that tail on the wall clock so EOF can drain without discarding pictures.
-        if( pending && !audioPending && m_hasAudio && !m_tailClock && !m_paused )
-        {
-            const double clock = Clock();
-            m_wallBase = clock >= m_lastPts ? clock : m_lastPts;
-            m_wallStart = GetTickCount();
-            m_tailClock = true;
-        }
         if( !pending && !audioPending && !m_paused )
         {
             if( m_connectionLost )
