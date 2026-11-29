@@ -947,7 +947,11 @@ void FFPlayer::AudioLoop()
                 SubmitAudio( &stage[0], (int)( stage.size() * 2 ), stagePts, stageRate, stageChannels );
             stage.clear();
             if( eof )
+            {
                 InterlockedExchange( &m_audioEof, 1 );
+                while( !m_quit && !m_flushing )
+                    Sleep( 10 );
+            }
             continue;
         }
         double pts;
