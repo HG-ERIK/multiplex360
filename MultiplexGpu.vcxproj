@@ -77,7 +77,7 @@
       <PreprocessorDefinitions>_DEBUG;GPUPLAYER;_XBOX;XBOX;_XBOX_CRT_DEPRECATE_INSECURE;_CRT_SECURE_NO_WARNINGS;MBEDTLS_CONFIG_FILE="mbedtls_config_xbox.h";%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>d3d9d.lib;d3dx9d.lib;xgraphicsd.lib;xapilibd.lib;xaudiod2.lib;x3daudiod.lib;xmcored.lib;xboxkrnl.lib;xbdm.lib;xnetd.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavformat\Xbox 360\$(Configuration)\libavformat.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavcodec\Xbox 360\$(Configuration)\libavcodec.lib;$(ProjectDir)external\ffmpeg360\vcproj\libswscale\Xbox 360\$(Configuration)\libswscale.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavutil\Xbox 360\$(Configuration)\libavutil.lib;$(ProjectDir)external\ffmpeg360\vcproj\external\zlib\Xbox 360\$(Configuration)\zlib.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3d9d.lib;d3dx9d.lib;xgraphicsd.lib;xapilibd.lib;xaudiod2.lib;x3daudiod.lib;xmcored.lib;xboxkrnl.lib;xbdm.lib;xnetd.lib;xavd.lib;xauthd.lib;xhttpd.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavformat\Xbox 360\$(Configuration)\libavformat.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavcodec\Xbox 360\$(Configuration)\libavcodec.lib;$(ProjectDir)external\ffmpeg360\vcproj\libswscale\Xbox 360\$(Configuration)\libswscale.lib;$(ProjectDir)external\ffmpeg360\vcproj\libavutil\Xbox 360\$(Configuration)\libavutil.lib;$(ProjectDir)external\ffmpeg360\vcproj\external\zlib\Xbox 360\$(Configuration)\zlib.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Xbox 360'">
