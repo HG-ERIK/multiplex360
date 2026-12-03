@@ -16,13 +16,14 @@ struct UserSettings
     int  quality;       // height Plex converts to: 480, 576 or 720
     int  kbps;          // conversion bitrate, also the direct-play limit
     int  directMax;     // tallest file played without conversion
+    bool autoPlayNext;  // automatically advance to the next TV episode
     bool stats;         // stats-for-nerds overlay during playback
     int  brightness;    // -5..+10, steps of 0.02 added to the picture
     int  aspect;        // FFPlayer::ASPECT_*
     int  boost;         // volume boost 0..12 dB (with a limiter)
     int  audioDelay;    // picture delay in steps of 25 ms, -8..+20: sound arrives late (TV, ARC, receiver)
 
-    UserSettings() : quality( 720 ), kbps( 4000 ), directMax( 720 ), stats( false ), brightness( 0 ), aspect( 0 ), boost( 0 ), audioDelay( 0 ) {}
+    UserSettings() : quality( 720 ), kbps( 4000 ), directMax( 720 ), autoPlayNext( false ), stats( false ), brightness( 0 ), aspect( 0 ), boost( 0 ), audioDelay( 0 ) {}
     void Load( const char* path );
     void Save( const char* path ) const;
 };

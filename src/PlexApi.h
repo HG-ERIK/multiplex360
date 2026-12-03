@@ -101,6 +101,24 @@ namespace Plex
         }
     };
 
+    struct EpisodeOrder
+    {
+        std::string showKey, ratingKey;
+        int season, episode;
+
+        EpisodeOrder() : season( -1 ), episode( -1 ) {}
+        bool Numbered() const { return !showKey.empty() && !ratingKey.empty() && season >= 0 && episode > 0; }
+        bool operator<( const EpisodeOrder& other ) const
+        {
+            return season == other.season ? episode < other.episode : season < other.season;
+        }
+        bool Follows( const EpisodeOrder& current ) const
+        {
+            return Numbered() && current.Numbered() && showKey == current.showKey &&
+                   ratingKey != current.ratingKey && current < *this;
+        }
+    };
+
     // What's needed to play one video: the file part on the server, its formats and tracks.
     struct Media
     {
@@ -110,6 +128,9 @@ namespace Plex
         std::string         partKey;      // /library/parts/{id}/{ts}/file.mkv
         std::string         partId;
         int                 mediaIndex;   // which version of the item (<Media> block) this is
+        EpisodeOrder        episodeOrder;
+        std::wstring        episodeTitle;
+        double              creditsStart; // seconds on the full media timeline, or -1
         bool                hasPreviews;  // the server made timeline preview pictures (Part indexes="sd")
         std::string         container;    // mkv, mp4, avi, ...
         std::string         videoCodec;   // h264, hevc, mpeg4, ...
@@ -124,7 +145,7 @@ namespace Plex
         double              viewOffset;   // resume point, seconds
         std::vector<Stream> streams;
 
-        Media() : ok( false ), mediaIndex( 0 ), hasPreviews( false ), width( 0 ), height( 0 ), bitrate( 0 ), duration( 0 ), viewOffset( 0 ) {}
+        Media() : ok( false ), mediaIndex( 0 ), creditsStart( -1 ), hasPreviews( false ), width( 0 ), height( 0 ), bitrate( 0 ), duration( 0 ), viewOffset( 0 ) {}
 
         const Stream* SelectedStream( int streamType ) const
         {
@@ -163,7 +184,8 @@ namespace Plex
 
         // Media details for a movie/episode key (/library/metadata/{id}).
         // maxHeight: tallest H.264 version the 360 plays itself; picks that version if any.
-        Media  GetMedia( const std::string& key, int maxHeight );
+        Media  GetMedia( const std::string& key, int maxHeight, bool checkAvailability = false );
+        Media  GetNextEpisode( const EpisodeOrder& current, int maxHeight );
 
         // Chooses the audio/subtitle track the server uses (0 subtitles = off).
         bool   SelectStreams( const std::string& partId, int audioStreamId, int subtitleStreamId );

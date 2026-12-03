@@ -3,6 +3,8 @@
 #include <ctype.h>
 #include <wctype.h>
 #include "PlexApi.h"
+#include "EpisodeMetadata.h"
+#include <algorithm>
 #include "Http.h"
 #include "PlexTv.h"
 #include "Xml.h"
@@ -314,11 +316,14 @@ Plex::Result Plex::Client::Details( const std::string& ratingKey )
     return r;
 }
 
-Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
+Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight, bool checkAvailability )
 {
     Media m;
     std::string xml;
-    Result r = Fetch( key, xml );
+    std::string request = key + ( key.find( '?' ) == std::string::npos ? "?includeMarkers=1" : "&includeMarkers=1" );
+    if( checkAvailability )
+        request += "&checkFileAvailability=1";
+    Result r = Fetch( request, xml );
     if( !r.ok )
     {
         // The server once took over 10 s to answer for a film (2026-11-11); the second try was instant.
@@ -344,6 +349,8 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         size_t end = xml.find( "</Media>", pos );
         std::string b = xml.substr( pos, end == std::string::npos ? std::string::npos : end - pos );
         Xml::Attributes a = Xml::FindFirst( b, "Media" );
+        if( checkAvailability && !EpisodeMetadata::PartAvailable( Xml::FindFirst( b, "Part" ) ) )
+            continue;
         int h = IAttr( a, "height" ), kbps = IAttr( a, "bitrate" );
         bool fits = Attr( a, "videoCodec" ) == "h264" && h > 0 && h <= maxHeight;
 #ifdef GPUPLAYER
@@ -366,8 +373,10 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     Xml::Attributes part = Xml::FindFirst( block, "Part" );
     m.ratingKey = Attr( video, "ratingKey" );
     m.title = WAttr( video, "title" );
+    m.episodeOrder = EpisodeMetadata::ReadEpisodeOrder( video );
     if( Attr( video, "type" ) == "episode" )
     {
+        m.episodeTitle = m.title;
         wchar_t buf[48];
         swprintf_s( buf, L"S%d E%d  ", IAttr( video, "parentIndex" ), IAttr( video, "index" ) );
         m.title = WAttr( video, "grandparentTitle" ) + L"  -  " + buf + m.title;
@@ -385,6 +394,15 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
     m.height = IAttr( media, "height" );
     m.bitrate = IAttr( media, "bitrate" );
     m.duration = atof( Attr( media, "duration" ).c_str() ) / 1000.0;
+    if( m.episodeOrder.Numbered() )
+    {
+        const double itemDuration = IAttr( video, "duration" ) / 1000.0;
+        if( m.duration <= 0 )
+            m.duration = itemDuration;
+        // Item-level markers may describe a different cut from the selected media version.
+        if( itemDuration <= 0 || ( m.duration - itemDuration < 2 && itemDuration - m.duration < 2 ) )
+            m.creditsStart = EpisodeMetadata::CreditsStart( xml, m.duration );
+    }
 
     std::vector<Xml::Attributes> streams = Xml::FindElements( block, "Stream" );
     for( size_t i = 0; i < streams.size(); ++i )
@@ -407,7 +425,7 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
         m.streams.push_back( s );
     }
 
-    if( m.partKey.empty() )
+    if( m.partKey.empty() || ( checkAvailability && !EpisodeMetadata::PartAvailable( part ) ) )
     {
         m.error = "This item has no playable file";
         return m;
@@ -416,6 +434,49 @@ Plex::Media Plex::Client::GetMedia( const std::string& key, int maxHeight )
                 m.audioCodec.c_str(), m.width, m.height, m.frameRate.c_str(), (unsigned)m.streams.size() );
     m.ok = true;
     return m;
+}
+
+Plex::Media Plex::Client::GetNextEpisode( const EpisodeOrder& current, int maxHeight )
+{
+    if( !current.Numbered() || !EpisodeMetadata::MetadataId( current.showKey ) )
+        return Media();
+
+    const std::string show = "/library/metadata/" + current.showKey;
+    std::string path = show + "/allLeaves";
+    const int pageSize = 100;
+    std::vector<EpisodeOrder> candidates;
+    for( int start = 0; start < 5000; )
+    {
+        std::string xml;
+        Result r = Fetch( path, xml, start, pageSize );
+        if( !r.ok && start == 0 )
+        {
+            path = show + "/grandchildren";
+            r = Fetch( path, xml, start, pageSize );
+        }
+        if( !r.ok )
+            return Media();
+        const std::vector<Xml::Attributes> videos = Xml::FindElements( xml, "Video" );
+        for( size_t i = 0; i < videos.size(); ++i )
+        {
+            EpisodeOrder order = EpisodeMetadata::ReadEpisodeOrder( videos[i] );
+            if( order.Follows( current ) )
+                candidates.push_back( order );
+        }
+        int total = IAttr( Xml::FindFirst( xml, "MediaContainer" ), "totalSize" );
+        start += (int)videos.size();
+        if( videos.empty() || ( total > 0 ? start >= total : (int)videos.size() < pageSize ) )
+            break;
+    }
+
+    std::stable_sort( candidates.begin(), candidates.end() );
+    for( size_t i = 0; i < candidates.size() && i < 4; ++i )
+    {
+        Media next = GetMedia( "/library/metadata/" + candidates[i].ratingKey, maxHeight, true );
+        if( next.ok && next.ratingKey == candidates[i].ratingKey && next.episodeOrder.Follows( current ) )
+            return next;
+    }
+    return Media();
 }
 
 bool Plex::Client::SelectStreams( const std::string& partId, int audioStreamId, int subtitleStreamId )

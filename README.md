@@ -40,6 +40,11 @@ previous version stays as `default.old`).
 
 ![Controller layout](docs/controls.svg)
 
+## TV episode autoplay
+
+Use **Auto Play Next Episode** in Settings to advance automatically. See the
+[Up Next guide](docs/tv-autoplay.md) for controls and server compatibility.
+
 ## Building
 
 Needs the Xbox 360 XDK (2.0.21256) and Visual Studio 2010 SP1: `tools\build.ps1`.

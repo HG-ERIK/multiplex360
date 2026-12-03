@@ -167,7 +167,7 @@ FFPlayer::FFPlayer()
       m_audioBasePts( 0 ), m_audioStarted( 0 ), m_quit( 0 ), m_seekRequest( 0 ), m_seekTarget( 0 ),
       m_flushing( 0 ), m_decodersParked( 0 ), m_current( 0 ), m_stream( NULL ), m_subWanted( -1 ), m_subChanged( 0 ), m_file( INVALID_HANDLE_VALUE ), m_streamPos( 0 ),
       m_streamSize( -1 ), m_media( NULL ), m_hasAudio( false ), m_hasVideo( false ), m_lastShowTick( 0 ), m_duration( 0 ), m_startSeconds( 0 ), m_timeOffset( 0 ),
-      m_active( false ), m_opened( 0 ), m_ended( 0 ), m_paused( false ), m_wallStart( 0 ), m_wallBase( 0 ),
+      m_active( false ), m_naturalEnd( false ), m_opened( 0 ), m_ended( 0 ), m_audioEof( 0 ), m_readError( 0 ), m_tailClock( false ), m_paused( false ), m_wallStart( 0 ), m_wallBase( 0 ),
       m_lastPts( 0 ), m_decoded( 0 ), m_dropped( 0 ), m_shown( 0 ), m_catchups( 0 ), m_bytesRead( 0 ), m_skippingB( false ), m_catchLevel( 0 ), m_seekFloor( -1.0 ), m_reachingFloor( 0 ), m_speedTest( false ),
       m_aspect( ASPECT_AUTO ), m_pixelAspect( 1.0 ), m_tvAspect( 16.0f / 9.0f ), m_screenSaverOff( false ), m_connectionLost( 0 ),
       m_statsTick( 0 )
@@ -297,7 +297,9 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
     m_info.clear();
     m_videoW = m_videoH = 0;
     m_quit =m_seekRequest = m_flushing = m_decodersParked = 0;
-    m_opened = m_ended = m_audioStarted = 0;
+    m_naturalEnd = false;
+    m_opened = m_ended = m_audioStarted = m_audioEof = m_readError = 0;
+    m_tailClock = false;
     m_paused = false;
     m_haveFrame = false;
     m_duration = durationHint;
@@ -332,6 +334,7 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
 
 void FFPlayer::Stop()
 {
+    m_naturalEnd = false;
     SyncTest( false );
     if( !m_active )
         return;
@@ -691,7 +694,8 @@ void FFPlayer::DoSeek( double seconds )
         m_voice->FlushSourceBuffers();
     }
     m_audioStarted = 0;
-    m_ended = 0;
+    m_ended = m_audioEof = m_readError = 0;
+    m_tailClock = false;
 
     if( fg_seek( m_media, seconds ) != 0 )
         Log::Write( "Seek to %.1f s failed", seconds );
@@ -775,7 +779,9 @@ void FFPlayer::DemuxLoop()
         int type = fg_read_packet( m_media, &pkt );
         if( type <= 0 )
         {
-            Log::Write( type == 0 ? "End of stream" : "Read error %d - treating as end", type );
+            Log::Write( type == 0 ? "End of stream" : "Read error %d - draining playback", type );
+            if( type < 0 )
+                InterlockedExchange( &m_readError, 1 );
             EnterCriticalSection( &m_lock );
             m_videoQ.eof = m_audioQ.eof = true;
             LeaveCriticalSection( &m_lock );
@@ -940,6 +946,12 @@ void FFPlayer::AudioLoop()
             if( eof && !stage.empty() && !m_quit )
                 SubmitAudio( &stage[0], (int)( stage.size() * 2 ), stagePts, stageRate, stageChannels );
             stage.clear();
+            if( eof )
+            {
+                InterlockedExchange( &m_audioEof, 1 );
+                while( !m_quit && !m_flushing )
+                    Sleep( 10 );
+            }
             continue;
         }
         double pts;
@@ -1179,7 +1191,7 @@ double FFPlayer::Clock() const
 {
     if( !m_opened )
         return -1.0;
-    if( m_hasAudio )
+    if( m_hasAudio && !m_tailClock )
     {
         if( !m_audioStarted || !m_voice )
             return -1.0;    // video waits for audio to start
@@ -1246,7 +1258,28 @@ void FFPlayer::Update()
         return;
     }
 
-    if( m_ended && m_opened )
+    bool audioPending = m_hasAudio && !m_audioEof;
+    if( m_opened && !m_flushing && ( m_audioEof || m_ended ) )
+    {
+        if( m_voice )
+        {
+            XAUDIO2_VOICE_STATE audio;
+            m_voice->GetState( &audio );
+            audioPending = audioPending || audio.BuffersQueued != 0;
+        }
+        // Start the tail clock as soon as audio is drained. Waiting for video EOF
+        // can deadlock: the decoder needs a free frame slot before it can reach EOF.
+        if( m_hasAudio && !audioPending && !m_tailClock && !m_paused )
+        {
+            const double clock = Clock();
+            m_wallBase = clock >= m_lastPts ? clock : m_lastPts;
+            m_wallStart = GetTickCount();
+            m_tailClock = true;
+            Log::Write( "Playback tail clock started (video EOF %d)", m_ended ? 1 : 0 );
+        }
+    }
+
+    if( m_ended && m_opened && !m_flushing )
     {
         bool pending = false;
         for( int i = 0; i < FRAME_COUNT; ++i )
@@ -1255,16 +1288,19 @@ void FFPlayer::Update()
         if( m_g )
             pending = m_g->qn > 0;
 #endif
-        if( !pending )
+        if( !pending && !audioPending && !m_paused )
         {
             if( m_connectionLost )
             {
                 m_error = "Connection lost";
                 Log::Write( "Playback stopped: connection lost at %.1f s", Position() );
             }
+            else if( m_readError )
+                m_error = "Could not finish reading the video stream";
             else
                 Log::Write( "Playback finished" );
             Stop();
+            m_naturalEnd = m_error.empty();
             return;
         }
     }
@@ -1383,7 +1419,7 @@ void FFPlayer::TogglePause()
         else
             m_voice->Start( 0 );
     }
-    if( !m_hasAudio )
+    if( !m_hasAudio || m_tailClock )
     {
         if( m_paused )
             m_wallBase = m_wallBase + ( GetTickCount() - m_wallStart ) / 1000.0;

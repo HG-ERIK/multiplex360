@@ -63,6 +63,10 @@ public:
     virtual MenuMove     Choose( int page, int sel ) = 0;
     virtual MenuMove     Back( int page ) = 0;
     virtual void         SliderStep( int page, int step ) {}
+    virtual const std::wstring& UpNextTitle() const = 0;
+    virtual int          UpNextSeconds() const = 0;   // -1 for manual playback
+    virtual void         PlayNextEpisode() = 0;
+    virtual void         ContinueWatching() = 0;
     virtual void         AspectChanged() {}                 // X changed the aspect mode: save it
 };
 
@@ -76,12 +80,14 @@ public:
     void Reset();                           // a new video starts
     void Update( Pad* pad );                // after FFPlayer::Update()
     void Render( const D3DRECT& safe, float renderMs );
+    bool BlocksUpNext() const { return m_menuOpen || m_seekPending; }
     void ShowFakeSeek( double target );     // testing: keep the bar up with a seek target
 
 private:
     void UpdateMenu( WORD pressed );
     void RenderMenu();
     void RenderStats( float renderMs );
+    void RenderUpNext( const D3DRECT& safe );
     void CommitSeek();
     void Notice( const std::wstring& text );
 
@@ -101,6 +107,7 @@ private:
     int         m_holdDir;
     DWORD       m_holdStart, m_holdLastTick;
 
+    bool        m_upNextWasVisible, m_upNextContinue;
     bool        m_menuOpen;
     bool        m_syncOn, m_syncPaused;     // audio delay test running / the film was paused for it
     int         m_menuPage, m_menuSel;

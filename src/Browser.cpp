@@ -1,6 +1,7 @@
 #include <xtl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <map>
 #include "App.h"
@@ -37,7 +38,7 @@ namespace
     const char* const SETTINGS_PATH = "game:\\settings.ini";
 
     enum SettingRow { SET_ACCOUNT, SET_SWITCH, SET_SIGNOUT, SET_SERVER, SET_QUALITY, SET_DIRECT,
-                      SET_BRIGHTNESS, SET_STATS, SET_REPORT, SET_COUNT };
+                      SET_BRIGHTNESS, SET_STATS, SET_AUTOPLAY, SET_REPORT, SET_COUNT };
 
     const char* const LOG_PATH = "game:\\plexlog.txt";
 
@@ -192,8 +193,16 @@ void UserSettings::Load( const char* path )
     if( !f )
         return;
     char line[256];
+    autoPlayNext = false;
     while( fgets( line, sizeof( line ), f ) )
     {
+        if( strncmp( line, "autoplaynext=", 13 ) == 0 )
+        {
+            char* end;
+            const long value = strtol( line + 13, &end, 10 );
+            autoPlayNext = value == 1 && !end[strspn( end, " \t\r\n" )];
+            continue;
+        }
         char key[64];
         int value;
         if( sscanf_s( line, "%63[^=]=%d", key, (unsigned)sizeof( key ), &value ) != 2 )
@@ -221,6 +230,7 @@ void UserSettings::Save( const char* path ) const
         return;
     fprintf( f, "quality=%d\r\nkbps=%d\r\ndirectmax=%d\r\nstats=%d\r\nbrightness=%d\r\naspect=%d\r\nboost=%d\r\naudiodelay=%d\r\n", quality,
              kbps, directMax, stats ? 1 : 0, brightness, aspect, boost, audioDelay );
+    fprintf( f, "autoplaynext=%d\r\n", autoPlayNext ? 1 : 0 );
     fclose( f );
 }
 
@@ -902,6 +912,9 @@ void Browser::UpdateSettings( Screen& s, WORD pressed )
     case SET_STATS:
         u.stats = !u.stats;
         break;
+    case SET_AUTOPLAY:
+        u.autoPlayNext = !u.autoPlayNext;
+        break;
     default:
         return;
     }
@@ -1439,9 +1452,10 @@ void Browser::RenderSettings( Screen& s )
             value = buf;
             break;
         case SET_STATS:      label = L"Stats for nerds"; value = u.stats ? L"<  On  >" : L"<  Off  >"; break;
+        case SET_AUTOPLAY:   label = L"Auto Play Next Episode"; value = u.autoPlayNext ? L"<  On  >" : L"<  Off  >"; break;
         case SET_REPORT:     label = L"Report a problem"; break;
         }
-        float y = TOP_Y + 60 + i * 56.0f + ( i >= SET_QUALITY ? 24 : 0 );
+        float y = TOP_Y + 60 + i * 52.0f + ( i >= SET_QUALITY ? 24 : 0 );
         bool focused = !m_sidebarFocus && i == s.sel;
         if( focused )
             Draw::Rect( CONTENT_X - 16, y - 10, CONTENT_R + 10, y + 38, 0xFF2A2A2A );

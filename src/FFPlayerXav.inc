@@ -50,7 +50,7 @@ struct FFPlayer::XavState : public IXAVPlayerEvents
     volatile __int64       duration;       // 100 ns
     bool                   played;         // reached Playing once
     bool                   startSeekDone;
-    DWORD                  openTick, lastPlayTick, statsTick, endTick;
+    DWORD                  openTick, lastPlayTick, statsTick, endTick, stoppedTick;
     DWORD                  seekTick;       // last seek: XAV reports the old position for a moment
     double                 startSeconds;
     LONGLONG               lastStamp;      // judder: how many vertical blanks each picture stayed
@@ -63,7 +63,7 @@ struct FFPlayer::XavState : public IXAVPlayerEvents
 
     XavState() : player( NULL ), frames( NULL ), state( -1 ), width( 0 ), height( 0 ), errorHr( 0 ), duration( 0 ),
                  played( false ), startSeekDone( false ), openTick( GetTickCount() ), lastPlayTick( 0 ),
-                 statsTick( GetTickCount() ), endTick( 0 ), seekTick( 0 ), startSeconds( 0 ), lastStamp( -1 ), lastVb( 0 ), loopVb( 0 ), oldCore( 0 ), movedCore( false ) { memset( held, 0, sizeof( held ) ); memset( loops, 0, sizeof( loops ) ); }
+                 statsTick( GetTickCount() ), endTick( 0 ), stoppedTick( 0 ), seekTick( 0 ), startSeconds( 0 ), lastStamp( -1 ), lastVb( 0 ), loopVb( 0 ), oldCore( 0 ), movedCore( false ) { memset( held, 0, sizeof( held ) ); memset( loops, 0, sizeof( loops ) ); }
 
     STDMETHOD( QueryInterface )( REFIID, void** out ) { *out = this; return S_OK; }
     STDMETHOD_( ULONG, AddRef )() { return 1; }
@@ -260,12 +260,20 @@ void FFPlayer::XavUpdate()
         double reported = st->GetPosition() / 1e7;
         if( x->seekTick && ( fabs( reported - m_lastPts ) < 1.5 || GetTickCount() - x->seekTick > 3000 ) )
             x->seekTick = 0;
-        if( x->played && !x->seekTick )
+        const bool stopped = x->played && !x->seekTick && !m_paused && s == XAVPlayerStateStopped;
+        if( x->played && !x->seekTick && ( !stopped || reported > m_lastPts ) )
             m_lastPts = reported;
+        if( stopped )
+        {
+            if( !x->stoppedTick )
+                x->stoppedTick = GetTickCount();
+        }
+        else
+            x->stoppedTick = 0;
         // Stopped also passes by during seeks: only near the end does it mean finished.
         // At the end XAV may keep Playing with the position stuck at the duration.
         double len = x->duration / 1e7;
-        if( x->duration && m_lastPts >= len - 0.3 )
+        if( !m_paused && !x->seekTick && x->duration && m_lastPts >= len - 0.3 )
         {
             if( !x->endTick )
                 x->endTick = GetTickCount();
@@ -273,13 +281,18 @@ void FFPlayer::XavUpdate()
         else
             x->endTick = 0;
         bool ended = x->played && ( st->IsEndOfMedia() ||
-                                    ( s == XAVPlayerStateStopped && x->duration && m_lastPts > len - 2 ) ||
+                                    ( stopped && x->duration && m_lastPts > len - 2 ) ||
                                     ( x->endTick && GetTickCount() - x->endTick > 1500 ) );
+        const bool stoppedUnexpectedly = x->stoppedTick && GetTickCount() - x->stoppedTick > 1500;
         st->Release();
-        if( ended )
+        if( ended || stoppedUnexpectedly )
         {
-            Log::Write( "Playback finished" );
+            if( ended )
+                Log::Write( "Playback finished" );
+            else
+                m_error = "Playback stopped before end of media";
             Stop();
+            m_naturalEnd = ended;
             return;
         }
     }

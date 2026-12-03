@@ -32,6 +32,7 @@ public:
                double durationHint = 0.0 );
     void Stop();
     bool IsActive() const { return m_active; }
+    bool FinishedNaturally() const { return m_naturalEnd; }
 
     void Update();
     void TogglePause();
@@ -265,9 +266,10 @@ private:
     double                     m_startSeconds;
     double                     m_timeOffset;
 
-    bool                       m_active;
+    bool                       m_active, m_naturalEnd;
     volatile LONG              m_opened;
-    volatile LONG              m_ended;
+    volatile LONG              m_ended, m_audioEof, m_readError;
+    bool                       m_tailClock;
     bool                       m_paused;
     DWORD                      m_wallStart;     // clock for files without audio
     double                     m_wallBase;
