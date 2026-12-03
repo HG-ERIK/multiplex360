@@ -1,5 +1,6 @@
 #pragma once
 #include <xtl.h>
+#include "RemoteKeys.h"
 
 class App
 {
@@ -33,6 +34,7 @@ struct Pad
 {
     WORD  wButtons;
     WORD  wPressedButtons;
+    unsigned remoteHeld, remotePressed;  // playback transport actions
     SHORT sThumbLX, sThumbLY;
     float fX1, fY1;
 };

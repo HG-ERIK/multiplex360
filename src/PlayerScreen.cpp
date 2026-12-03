@@ -94,16 +94,29 @@ void PlayerScreen::Update( Pad* pad )
     m_prevStick = stick;
     DWORD now = GetTickCount();
 
-    // While (re)starting only B (cancel) works.
+    const unsigned transport = pad->remotePressed;
+    if( transport & RemoteBit( REMOTE_DISPLAY ) )  pressed |= XINPUT_GAMEPAD_X;
+    if( transport & RemoteBit( REMOTE_DVD_MENU ) ) pressed |= XINPUT_GAMEPAD_Y;
+    const bool remoteStop = ( transport & RemoteBit( REMOTE_STOP ) ) != 0;
+    // While (re)starting only cancel works.
     if( !m_player->IsActive() )
     {
-        if( pressed & XINPUT_GAMEPAD_B )
+        if( remoteStop || ( pressed & XINPUT_GAMEPAD_B ) )
         {
             Log::Write( "Start cancelled" );
             m_host->CancelStart();
         }
         return;
     }
+
+    if( remoteStop )
+    {
+        m_host->Leave();
+        return;
+    }
+
+    if( transport & RemoteBit( REMOTE_INFO ) )
+        m_host->ToggleStats();
 
     if( m_host->ShowStats() && !m_cpu->Running() )
         m_cpu->Start();
@@ -159,6 +172,13 @@ void PlayerScreen::Update( Pad* pad )
         return;
     }
 
+    if( transport & RemoteBit( REMOTE_SEEK_BACK ) )    pressed |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if( transport & RemoteBit( REMOTE_SEEK_FORWARD ) ) pressed |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    if( transport & RemoteBit( REMOTE_SKIP_BACK ) )    pressed |= XINPUT_GAMEPAD_LEFT_SHOULDER;
+    if( transport & RemoteBit( REMOTE_SKIP_FORWARD ) ) pressed |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    if( pad->remoteHeld & RemoteBit( REMOTE_SEEK_BACK ) )    held |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if( pad->remoteHeld & RemoteBit( REMOTE_SEEK_FORWARD ) ) held |= XINPUT_GAMEPAD_DPAD_RIGHT;
+
     // Up toggles the timeline, Down hides it, any other input shows it.
     bool wasVisible = !m_osdHidden && ( now - m_osdTick < OSD_HIDE_MS || m_player->IsPaused() || m_seekPending );
     bool hide = !m_seekPending && ( ( pressed & XINPUT_GAMEPAD_DPAD_DOWN ) ||
@@ -186,6 +206,15 @@ void PlayerScreen::Update( Pad* pad )
         }
         else
             m_host->Leave();
+        return;
+    }
+    if( transport & ( RemoteBit( REMOTE_PLAY ) | RemoteBit( REMOTE_PAUSE ) ) )
+    {
+        const bool pause = ( transport & RemoteBit( REMOTE_PAUSE ) ) != 0;
+        if( m_player->IsPaused() != pause )
+            m_player->TogglePause();
+        m_osdTick = now;
+        m_osdHidden = false;
         return;
     }
     if( pressed & ( XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START ) )

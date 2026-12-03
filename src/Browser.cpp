@@ -602,7 +602,8 @@ void Browser::Update( Pad* pad )
         pressed |= heldDir;
         m_repeatTick = now + REPEAT_RATE_MS;
     }
-    if( !pressed )
+    const bool play = ( pad->remotePressed & RemoteBit( REMOTE_PLAY ) ) != 0;
+    if( !pressed && !play )
         return;
 
     Screen& s = Top();
@@ -626,6 +627,9 @@ void Browser::Update( Pad* pad )
         return;
     }
 
+    if( ( play && PlaySelection( s ) ) || !pressed )
+        return;
+
     switch( s.type )
     {
     case HOME:     UpdateHome( s, pressed ); break;
@@ -636,6 +640,38 @@ void Browser::Update( Pad* pad )
     case USERS:    UpdateUsers( s, pressed ); break;
     case PIN:      UpdatePin( s, pressed ); break;
     }
+}
+
+bool Browser::PlaySelection( const Screen& s )
+{
+    const Plex::Item* item = NULL;
+    switch( s.type )
+    {
+    case HOME:
+        if( s.row >= 0 && s.row < (int)s.hubs.size() )
+        {
+            const std::vector<Plex::Item>& items = s.hubs[s.row].items;
+            if( s.col >= 0 && s.col < (int)items.size() )
+                item = &items[s.col];
+        }
+        break;
+    case LIBRARY:
+    case SEASON:
+        if( s.sel >= 0 && s.sel < (int)s.items.size() )
+            item = &s.items[s.sel];
+        break;
+    case DETAILS:
+        if( !s.reviewsOpen )
+            item = &s.item;
+        break;
+    default:
+        break;
+    }
+
+    if( !item || ( item->type != "movie" && item->type != "episode" ) || item->ratingKey.empty() )
+        return false;
+    m_host.play( *item, item->viewOffsetMs / 1000.0 );
+    return true;
 }
 
 void Browser::UpdateSidebar( WORD pressed )

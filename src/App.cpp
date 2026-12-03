@@ -1,10 +1,54 @@
 #include "App.h"
+#include <xam.h>
 #include "Draw.h"
 #include "Log.h"
 
 namespace
 {
     LONG g_width = 1280, g_height = 720;     // the interface's size (see ScreenWidth)
+
+    RemoteAction RemoteKey( const XINPUT_KEYSTROKE& key )
+    {
+        switch( key.VirtualKey )
+        {
+        case VK_PAD_DPAD_UP: return REMOTE_UP;
+        case VK_PAD_DPAD_DOWN: return REMOTE_DOWN;
+        case VK_PAD_DPAD_LEFT: return REMOTE_LEFT;
+        case VK_PAD_DPAD_RIGHT: return REMOTE_RIGHT;
+        case VK_PAD_START:  // OK on the Universal Media Remote
+        case VK_PAD_A: return REMOTE_SELECT;
+        // XDK aliases B with TV and Y with Guide. Use the observed face-button HID codes.
+        case VK_PAD_BACK: return REMOTE_BACK;  // Back on the remote acts like B
+        case VK_PAD_B: return key.HidCode == 0x25 ? REMOTE_BACK : REMOTE_ACTION_COUNT;
+        case VK_PAD_X: return REMOTE_X;
+        case VK_PAD_Y: return key.HidCode == 0x26 ? REMOTE_Y : REMOTE_ACTION_COUNT;
+        case VK_DISPLAY: return REMOTE_DISPLAY;
+        case VK_DVDMENU: return REMOTE_DVD_MENU;
+        case VK_INFO: return REMOTE_INFO;
+        case VK_STOP: return REMOTE_STOP;
+        case VK_PAUSE: return REMOTE_PAUSE;
+        case VK_PLAY: return REMOTE_PLAY;
+        case VK_REWIND: return REMOTE_SEEK_BACK;
+        case VK_FASTFWD: return REMOTE_SEEK_FORWARD;
+        case VK_REPLAY: return REMOTE_SKIP_BACK;
+        case VK_SKIP: return REMOTE_SKIP_FORWARD;
+        }
+        return REMOTE_ACTION_COUNT;
+    }
+
+    WORD RemotePadButtons( unsigned actions )
+    {
+        static const WORD buttons[] = {
+            XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_DOWN,
+            XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
+            XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y
+        };
+        WORD result = 0;
+        for( int i = 0; i < REMOTE_STOP; ++i )
+            if( actions & ( 1u << i ) )
+                result |= buttons[i];
+        return result;
+    }
 }
 
 App::App() : m_pd3dDevice( NULL )
@@ -102,8 +146,26 @@ Pad* ReadPads()
         if( st.Gamepad.sThumbLY > DEAD || st.Gamepad.sThumbLY < -DEAD )
             ly = st.Gamepad.sThumbLY;
     }
-    pad.wButtons = buttons;
-    pad.wPressedButtons = buttons & ~last;
+    static RemoteKeys remote;
+    const DWORD now = GetTickCount();
+    remote.BeginFrame( now );
+    const WORD previousRemote = RemotePadButtons( remote.held );
+    for( int i = 0; i < 8; ++i )
+    {
+        XINPUT_KEYSTROKE key;
+        if( XInputGetKeystroke( XUSER_INDEX_ANY, XINPUT_FLAG_REMOTE, &key ) != ERROR_SUCCESS )
+            break;
+        if( key.Flags & XINPUT_KEYSTROKE_REMOTE )
+            remote.Update( RemoteKey( key ), ( key.Flags & XINPUT_KEYSTROKE_KEYDOWN ) != 0,
+                           ( key.Flags & XINPUT_KEYSTROKE_KEYUP ) != 0,
+                           ( key.Flags & XINPUT_KEYSTROKE_REPEAT ) != 0, now );
+    }
+
+    pad.wButtons = buttons | RemotePadButtons( remote.held );
+    pad.wPressedButtons = ( buttons & ~last & ~previousRemote ) |
+                          ( RemotePadButtons( remote.pressed ) & ~( buttons | last ) );
+    pad.remoteHeld = remote.held;
+    pad.remotePressed = remote.pressed;
     last = buttons;
     pad.sThumbLX = (SHORT)lx;
     pad.sThumbLY = (SHORT)ly;
