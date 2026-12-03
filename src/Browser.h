@@ -20,9 +20,10 @@ struct UserSettings
     int  brightness;    // -5..+10, steps of 0.02 added to the picture
     int  aspect;        // FFPlayer::ASPECT_*
     int  boost;         // volume boost 0..12 dB (with a limiter)
+    int  gridColumns;   // 0 = automatic, otherwise 3..7
     int  audioDelay;    // picture delay in steps of 25 ms, -8..+20: sound arrives late (TV, ARC, receiver)
 
-    UserSettings() : quality( 720 ), kbps( 4000 ), directMax( 720 ), stats( false ), brightness( 0 ), aspect( 0 ), boost( 0 ), audioDelay( 0 ) {}
+    UserSettings() : quality( 720 ), kbps( 4000 ), directMax( 720 ), stats( false ), brightness( 0 ), aspect( 0 ), boost( 0 ), gridColumns( 0 ), audioDelay( 0 ) {}
     void Load( const char* path );
     void Save( const char* path ) const;
 };

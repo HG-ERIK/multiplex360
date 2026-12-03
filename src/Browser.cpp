@@ -1,10 +1,12 @@
 #include <xtl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <map>
 #include "App.h"
 #include "Browser.h"
+#include "LibraryGrid.h"
 #include "Quality.h"
 #include "Draw.h"
 #include "Log.h"
@@ -28,8 +30,16 @@ namespace
     const float TOP_Y       = 56.0f;
 
     const float HUB_POSTER_W = 150.0f, HUB_POSTER_H = 225.0f, HUB_GAP = 22.0f, HUB_ROW_H = 345.0f;
-    const int   GRID_COLS    = 6;
-    const float GRID_POSTER_W = 130.0f, GRID_POSTER_H = 195.0f, GRID_ROW_H = 258.0f;
+    const int MIN_GRID_COLUMNS = 3, MAX_GRID_COLUMNS = 7;
+
+    LibraryGrid GridLayout( int configuredColumns )
+    {
+        const D3DRECT safe = SafeArea();
+        // SafeArea is symmetric: its top plus bottom gives the logical screen height.
+        const bool normal = ScreenWidth() * 3 <= ( safe.y2 + safe.y1 ) * 4;
+        const int columns = configuredColumns ? configuredColumns : ( normal ? 4 : 6 );
+        return LibraryGrid( CONTENT_X, (float)safe.x2, TOP_Y + 52, (float)safe.y2, columns, normal );
+    }
     const int   LIBRARY_PAGE = 120;
 
     const DWORD REPEAT_DELAY_MS = 380, REPEAT_RATE_MS = 110;
@@ -37,7 +47,7 @@ namespace
     const char* const SETTINGS_PATH = "game:\\settings.ini";
 
     enum SettingRow { SET_ACCOUNT, SET_SWITCH, SET_SIGNOUT, SET_SERVER, SET_QUALITY, SET_DIRECT,
-                      SET_BRIGHTNESS, SET_STATS, SET_REPORT, SET_COUNT };
+                      SET_BRIGHTNESS, SET_STATS, SET_GRID_COLUMNS, SET_REPORT, SET_COUNT };
 
     const char* const LOG_PATH = "game:\\plexlog.txt";
 
@@ -192,8 +202,18 @@ void UserSettings::Load( const char* path )
     if( !f )
         return;
     char line[256];
+    gridColumns = 0;
     while( fgets( line, sizeof( line ), f ) )
     {
+        if( strncmp( line, "gridcolumns=", 12 ) == 0 )
+        {
+            char* end;
+            const long columns = strtol( line + 12, &end, 10 );
+            end += strspn( end, " \t\r\n" );
+            gridColumns = !*end && columns >= MIN_GRID_COLUMNS && columns <= MAX_GRID_COLUMNS
+                        ? (int)columns : 0;
+            continue;
+        }
         char key[64];
         int value;
         if( sscanf_s( line, "%63[^=]=%d", key, (unsigned)sizeof( key ), &value ) != 2 )
@@ -221,6 +241,7 @@ void UserSettings::Save( const char* path ) const
         return;
     fprintf( f, "quality=%d\r\nkbps=%d\r\ndirectmax=%d\r\nstats=%d\r\nbrightness=%d\r\naspect=%d\r\nboost=%d\r\naudiodelay=%d\r\n", quality,
              kbps, directMax, stats ? 1 : 0, brightness, aspect, boost, audioDelay );
+    fprintf( f, "gridcolumns=%d\r\n", gridColumns );
     fclose( f );
 }
 
@@ -729,7 +750,11 @@ void Browser::UpdateGrid( Screen& s, WORD pressed )
             m_sidebarFocus = true;
         return;
     }
-    int col = s.sel % GRID_COLS;
+    const LibraryGrid layout = GridLayout( m_settings->gridColumns );
+    if( !layout.rows )
+        return;
+    s.sel = Clamp( s.sel, 0, count - 1 );
+    int col = s.sel % layout.columns;
     if( pressed & XINPUT_GAMEPAD_DPAD_RIGHT ) s.sel = Clamp( s.sel + 1, 0, count - 1 );
     if( pressed & XINPUT_GAMEPAD_DPAD_LEFT )
     {
@@ -738,17 +763,13 @@ void Browser::UpdateGrid( Screen& s, WORD pressed )
         else
             --s.sel;
     }
-    if( pressed & XINPUT_GAMEPAD_DPAD_DOWN )  s.sel = Clamp( s.sel + GRID_COLS, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_DPAD_UP )    s.sel = Clamp( s.sel - GRID_COLS, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ) s.sel = Clamp( s.sel + GRID_COLS * 3, 0, count - 1 );
-    if( pressed & XINPUT_GAMEPAD_LEFT_SHOULDER )  s.sel = Clamp( s.sel - GRID_COLS * 3, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_DPAD_DOWN )  s.sel = Clamp( s.sel + layout.columns, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_DPAD_UP )    s.sel = Clamp( s.sel - layout.columns, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER ) s.sel = Clamp( s.sel + layout.columns * 3, 0, count - 1 );
+    if( pressed & XINPUT_GAMEPAD_LEFT_SHOULDER )  s.sel = Clamp( s.sel - layout.columns * 3, 0, count - 1 );
 
-    int row = s.sel / GRID_COLS;
-    if( row < s.scroll )
-        s.scroll = row;
-    if( row > s.scroll + 1 )
-        s.scroll = row - 1;
-    if( s.sel > count - GRID_COLS * 3 )
+    s.scroll = layout.ScrollFor( s.sel, count, s.scroll );
+    if( s.sel > count - layout.columns * 3 )
         LoadLibrary( s, true );
 
     if( pressed & XINPUT_GAMEPAD_A )
@@ -901,6 +922,13 @@ void Browser::UpdateSettings( Screen& s, WORD pressed )
         break;
     case SET_STATS:
         u.stats = !u.stats;
+        break;
+    case SET_GRID_COLUMNS:
+        {
+            const int index = u.gridColumns ? u.gridColumns - MIN_GRID_COLUMNS + 1 : 0;
+            const int next = Clamp( index + step, 0, MAX_GRID_COLUMNS - MIN_GRID_COLUMNS + 1 );
+            u.gridColumns = next ? next + MIN_GRID_COLUMNS - 1 : 0;
+        }
         break;
     default:
         return;
@@ -1254,23 +1282,25 @@ void Browser::RenderGrid( Screen& s )
     }
     wchar_t count[32];
     swprintf_s( count, L"%d / %d", s.sel + 1, s.total );
-    Text( m_font, CONTENT_R, TOP_Y, C_DIM, count, 0.9f, FONT_RIGHT );
+    Text( m_font, (float)SafeArea().x2, TOP_Y, C_DIM, count, 0.9f, FONT_RIGHT );
 
-    float cellW = ( CONTENT_R - CONTENT_X ) / GRID_COLS;
-    float top = TOP_Y + 52;
-    for( int i = s.scroll * GRID_COLS; i < (int)s.items.size(); ++i )
+    const LibraryGrid layout = GridLayout( m_settings->gridColumns );
+    if( !layout.rows )
+        return;
+    s.scroll = layout.ScrollFor( s.sel, (int)s.items.size(), s.scroll );
+    for( int i = s.scroll * layout.columns; i < (int)s.items.size(); ++i )
     {
-        int row = i / GRID_COLS - s.scroll;
-        if( row > 2 )
+        int row = i / layout.columns - s.scroll;
+        if( row >= layout.rows )
             break;
-        float px = CONTENT_X + ( i % GRID_COLS ) * cellW;
-        float py = top + row * GRID_ROW_H;
+        float px = layout.left + ( i % layout.columns ) * layout.pitch;
+        float py = layout.top + row * layout.rowHeight;
         bool focused = !m_sidebarFocus && i == s.sel;
         const Plex::Item& it = s.items[i];
-        Poster( it, px, py, GRID_POSTER_W, GRID_POSTER_H, focused );
-        Text( m_font, px, py + GRID_POSTER_H + 8, focused ? C_TEXT : C_DIM, it.title, 0.8f, 0, GRID_POSTER_W );
+        Poster( it, px, py, layout.posterWidth, layout.posterHeight, focused );
+        Text( m_font, px, py + layout.posterHeight + 8, focused ? C_TEXT : C_DIM, it.title, 0.8f, 0, layout.posterWidth );
         if( focused )
-            Text( m_font, px, py + GRID_POSTER_H + 28, C_FAINT, it.subtitle, 0.75f, 0, GRID_POSTER_W );
+            Text( m_font, px, py + layout.posterHeight + 28, C_FAINT, it.subtitle, 0.75f, 0, layout.posterWidth );
     }
 }
 
@@ -1439,9 +1469,19 @@ void Browser::RenderSettings( Screen& s )
             value = buf;
             break;
         case SET_STATS:      label = L"Stats for nerds"; value = u.stats ? L"<  On  >" : L"<  Off  >"; break;
+        case SET_GRID_COLUMNS:
+            label = L"Library columns";
+            if( u.gridColumns )
+            {
+                swprintf_s( buf, L"<  %d  >", u.gridColumns );
+                value = buf;
+            }
+            else
+                value = L"<  Automatic  >";
+            break;
         case SET_REPORT:     label = L"Report a problem"; break;
         }
-        float y = TOP_Y + 60 + i * 56.0f + ( i >= SET_QUALITY ? 24 : 0 );
+        float y = TOP_Y + 60 + i * 52.0f + ( i >= SET_QUALITY ? 24 : 0 );
         bool focused = !m_sidebarFocus && i == s.sel;
         if( focused )
             Draw::Rect( CONTENT_X - 16, y - 10, CONTENT_R + 10, y + 38, 0xFF2A2A2A );
